@@ -373,6 +373,23 @@ jobs:
           if [ -f "$RUNNER_TEMP/smoke-gpui/smoke-gpui.md" ]; then
             cat "$RUNNER_TEMP/smoke-gpui/smoke-gpui.md" >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Flathub manifest lints
+        if: ${{ !cancelled() && (steps.release-build.outcome == 'success' || (steps.ci-package.outcome == 'success' && env.FULL == 'true')) }}
+        continue-on-error: ${{ inputs.version != '' }}
+        timeout-minutes: 15
+        env:
+          FLATHUB_LINT: ghcr.io/flathub/flatpak-builder-lint@sha256:3b30c3271880f14c9ba2a057795861c9dcfcc3322ab6e45d4d491311b232d9e7
+        run: |
+          set -euo pipefail
+          sha=$(sha256sum "$RUNNER_TEMP/linux/Ardia-$VERSION-linux-x64.tar.xz" | cut -d' ' -f1)
+          python3 -I scripts/linux/linux_formats.py flathub --version "$VERSION" --sha256 "$sha" --out "$RUNNER_TEMP/flathub" --screenshots-ref "$GITHUB_SHA"
+          for attempt in 1 2 3; do
+            timeout 600 docker pull -q "$FLATHUB_LINT" >/dev/null && break
+            [ "$attempt" = 3 ] && { echo "::error::could not pull $FLATHUB_LINT"; exit 1; }
+            sleep $((attempt * 10))
+          done
+          docker run --rm -v "$RUNNER_TEMP/flathub:/flathub:ro" "$FLATHUB_LINT" manifest /flathub/dev.ardia.Ardia.json
+          docker run --rm -v "$RUNNER_TEMP/flathub:/flathub:ro" --entrypoint appstreamcli "$FLATHUB_LINT" validate --no-net --explain /flathub/dev.ardia.Ardia.metainfo.xml
       - name: Debian package installs
         id: deb-install
         if: ${{ !cancelled() && (steps.release-build.outcome == 'success' || (steps.ci-package.outcome == 'success' && env.FULL == 'true')) }}

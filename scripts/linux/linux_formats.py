@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 import time
 import urllib.request
+import xml.etree.ElementTree as ElementTree
 
 HERE = pathlib.Path(__file__).resolve().parent
 APPIMAGE_TOOLS = {
@@ -166,7 +167,38 @@ RPM_PAYLOAD = 'w19T.zstdio'
 FLATPAK_ID = 'dev.ardia.Ardia'
 FLATPAK_BRANCH = '26.08'
 FLATHUB = 'https://dl.flathub.org/repo/flathub.flatpakrepo'
-ZYPAK = {'type': 'git', 'url': 'https://github.com/refi64/zypak', 'tag': 'v2025.09', 'commit': '693a71c5ffa80ec9c9ce2ae03b1ccc493c698e53'}
+ZYPAK = {'type': 'git', 'url': 'https://github.com/refi64/zypak', 'tag': 'v2025.09', 'commit': '693a71c5ffa80ec9c9ce2ae03b1ccc493c698e53',
+         'x-checker-data': {'type': 'git', 'tag-pattern': r'^v([\d.]+)$'}}
+FLATPAK_SUMMARY = 'Browse with tabs in a sidebar'
+FLATPAK_DESCRIPTION = (
+    "Ardia is a web browser with Dia's polish and Arc's sidebar, built on Chromium with Helium's privacy patches and uBlock "
+    'Origin. It needs no account.',
+    'Tabs live in a sidebar with spaces, pinned tabs and folders. Split View puts pages side by side, Little Ardia opens '
+    'links from other apps in a small window, and the command bar finds tabs, history and bookmarks.',
+    'Import brings over bookmarks, history, passwords and open tabs from Chrome, Chromium, Brave, Edge, Vivaldi, Opera, '
+    'Helium, Firefox, LibreWolf and Zen.',
+)
+FLATPAK_KEYWORDS = ('browser', 'web', 'internet', 'tabs', 'sidebar', 'chromium', 'privacy')
+FLATPAK_BRANDING = {'light': '#f2d39b', 'dark': '#1e5141'}
+FLATPAK_SCREENSHOTS = (
+    ('sidebar-light.png', 'Pinned and open tabs in the sidebar beside the page'),
+    ('sidebar-dark.png', 'The same window with the dark theme'),
+    ('settings.png', 'Appearance settings for the theme, the tab glow and the window buttons'),
+)
+FLATPAK_SCREENSHOT_FOLDER = 'scripts/linux/flathub/screenshots'
+FLATPAK_RELEASES = 5
+FLATPAK_RELEASE_ITEMS = 5
+RELEASE_NOTES = HERE.parent.parent / 'apps/site/src/content/release-notes'
+RELEASES_API = 'https://api.github.com/repos/ardia-browser/ardia/releases/latest'
+RELEASE_CHECKER = {
+    'type': 'json',
+    'url': RELEASES_API,
+    'version-query': '.tag_name | sub("^v"; "")',
+    'url-query': '.assets[] | select(.name == "Ardia-" + $version + "-linux-x64.tar.xz") | .browser_download_url',
+    'timestamp-query': '.published_at',
+    'is-main-source': True,
+}
+FLATHUB_JSON = {'only-arches': ['x86_64']}
 COBALT_INI = '''[Application]
 Name=ardia
 EntryPoint=/app/lib/ardia/chrome
@@ -596,7 +628,7 @@ def flatpak_manifest(source):
                 f'install -Dm644 {FLATPAK_ID}.metainfo.xml /app/share/metainfo/{FLATPAK_ID}.metainfo.xml',
             ],
             'sources': [
-                {'type': 'archive', **source},
+                {'type': 'archive', **source, **({'x-checker-data': RELEASE_CHECKER} if 'url' in source else {})},
                 {'type': 'file', 'path': f'{FLATPAK_ID}.metainfo.xml'},
                 {'type': 'file', 'path': 'cobalt.ini'},
             ],
@@ -604,49 +636,124 @@ def flatpak_manifest(source):
     }
 
 
-def flatpak_metainfo(version, date):
-    return f'''<?xml version="1.0" encoding="UTF-8"?>
-<component type="desktop-application">
-  <id>{FLATPAK_ID}</id>
-  <name>Ardia</name>
-  <summary>Dia's polish and Arc's sidebar on Chromium</summary>
-  <developer id="dev.ardia">
-    <name>Ardia</name>
-  </developer>
-  <metadata_license>CC0-1.0</metadata_license>
-  <project_license>GPL-3.0-only</project_license>
-  <description>
-    <p>Ardia is a web browser with Dia's polish and Arc's sidebar, built on Chromium with Helium's patches. It needs no account.</p>
-    <p>Tabs live in a sidebar with spaces, pinned tabs and folders, and import brings over bookmarks, history, passwords and open tabs from Chrome, Chromium, Brave, Edge, Vivaldi, Opera, Helium, Firefox, LibreWolf and Zen.</p>
-  </description>
-  <launchable type="desktop-id">{FLATPAK_ID}.desktop</launchable>
-  <url type="homepage">https://ardia.dev</url>
-  <url type="bugtracker">{DEB_SOURCE}/issues</url>
-  <url type="vcs-browser">{DEB_SOURCE}</url>
-  <categories>
-    <category>Network</category>
-    <category>WebBrowser</category>
-  </categories>
-  <provides>
-    <binary>ardia</binary>
-  </provides>
-  <content_rating type="oars-1.1"/>
-  <releases>
-    <release version="{version}" date="{date.strftime('%Y-%m-%d')}" type="{'development' if '-' in version else 'stable'}">
-      <url>{DEB_RELEASE_NOTES}#{version}</url>
-    </release>
-  </releases>
-</component>
-'''
+def markdown_text(markdown):
+    text = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', markdown)
+    return re.sub(r'\s+', ' ', text.replace('**', '').replace('`', '')).strip()
 
 
-def write_flatpak_manifest(folder, version, source):
+def first_sentence(text):
+    return re.split(r'(?<=[.!?])\s+(?=[A-Z])', text, maxsplit=1)[0]
+
+
+def release_note(version, notes=RELEASE_NOTES):
+    path = pathlib.Path(notes) / f'{version}.md'
+    match = re.match(r'---\n(.*?)\n---\n(.*)', path.read_text(), re.S) if path.is_file() else None
+    if match is None:
+        return None
+    front = dict(line.split(': ', 1) for line in match.group(1).splitlines() if ': ' in line)
+    date = front.get('date', '').strip()
+    if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', date):
+        return None
+    bullets = [markdown_text(line[2:]) for line in match.group(2).splitlines() if line.startswith('- ')]
+    linux = [first_sentence(re.sub(r'\s*Thanks, .*$', '', bullet)).rstrip('.,') + '.' for bullet in bullets if bullet.startswith('On Linux')]
+    return {'date': date, 'linux': linux[:FLATPAK_RELEASE_ITEMS]}
+
+
+def stable_parts(version):
+    return numeric_version(version.split('-', 1)[0])
+
+
+def release_history(version, date, notes=RELEASE_NOTES):
+    current = stable_parts(version)
+    older = []
+    for path in pathlib.Path(notes).glob('*.md') if pathlib.Path(notes).is_dir() else ():
+        if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', path.stem) and stable_parts(path.stem) < current:
+            older.append(path.stem)
+    releases = [(version, date.strftime('%Y-%m-%d'), release_note(version, notes))]
+    for name in sorted(older, key=numeric_version, reverse=True):
+        note = release_note(name, notes)
+        if note is not None:
+            releases.append((name, note['date'], note))
+        if len(releases) == FLATPAK_RELEASES:
+            break
+    return releases
+
+
+def screenshot_url(ref, name):
+    if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?|[0-9a-f]{40}', ref):
+        raise ValueError(f'bad screenshots ref {ref!r}: pin the screenshots to a release tag or a full commit, never a branch')
+    return f'https://raw.githubusercontent.com/ardia-browser/ardia/{ref}/{FLATPAK_SCREENSHOT_FOLDER}/{name}'
+
+
+def add_text(parent, tag, text=None, **attributes):
+    element = ElementTree.SubElement(parent, tag, attributes)
+    element.text = text
+    return element
+
+
+def flatpak_metainfo(version, date, screenshots_ref=None, notes=RELEASE_NOTES):
+    component = ElementTree.Element('component', {'type': 'desktop-application'})
+    add_text(component, 'id', FLATPAK_ID)
+    add_text(component, 'name', 'Ardia')
+    add_text(component, 'summary', FLATPAK_SUMMARY)
+    add_text(add_text(component, 'developer', id='dev.ardia'), 'name', 'Ardia')
+    add_text(component, 'metadata_license', 'CC0-1.0')
+    add_text(component, 'project_license', 'GPL-3.0-only')
+    description = add_text(component, 'description')
+    for paragraph in FLATPAK_DESCRIPTION:
+        add_text(description, 'p', paragraph)
+    add_text(component, 'launchable', f'{FLATPAK_ID}.desktop', type='desktop-id')
+    for kind, url in (('homepage', 'https://ardia.dev'), ('bugtracker', f'{DEB_SOURCE}/issues'), ('vcs-browser', DEB_SOURCE),
+                      ('contribute', f'{DEB_SOURCE}/blob/main/CONTRIBUTING.md'), ('donation', 'https://ardia.dev/#donate')):
+        add_text(component, 'url', url, type=kind)
+    branding = add_text(component, 'branding')
+    for scheme, colour in FLATPAK_BRANDING.items():
+        add_text(branding, 'color', colour, type='primary', scheme_preference=scheme)
+    screenshots = add_text(component, 'screenshots')
+    for index, (name, caption) in enumerate(FLATPAK_SCREENSHOTS):
+        screenshot = add_text(screenshots, 'screenshot', **({'type': 'default'} if index == 0 else {}))
+        add_text(screenshot, 'image', screenshot_url(screenshots_ref or f'v{version}', name))
+        add_text(screenshot, 'caption', caption)
+    categories = add_text(component, 'categories')
+    for category in ('Network', 'WebBrowser'):
+        add_text(categories, 'category', category)
+    keywords = add_text(component, 'keywords')
+    for keyword in FLATPAK_KEYWORDS:
+        add_text(keywords, 'keyword', keyword)
+    add_text(add_text(component, 'provides'), 'binary', 'ardia')
+    supports = add_text(component, 'supports')
+    for control in ('keyboard', 'pointing', 'touch'):
+        add_text(supports, 'control', control)
+    add_text(add_text(component, 'recommends'), 'display_length', '768', compare='ge')
+    add_text(add_text(component, 'content_rating', type='oars-1.1'), 'content_attribute', 'mild', id='social-info')
+    releases = add_text(component, 'releases')
+    for name, day, note in release_history(version, date, notes):
+        release = add_text(releases, 'release', version=name, date=day, type='development' if '-' in name else 'stable')
+        if note is not None and note['linux']:
+            items = add_text(add_text(release, 'description'), 'ul')
+            for item in note['linux']:
+                add_text(items, 'li', item)
+        add_text(release, 'url', f'{DEB_RELEASE_NOTES}#{name}', type='details')
+    ElementTree.indent(component, space='  ')
+    return '<?xml version="1.0" encoding="UTF-8"?>\n' + ElementTree.tostring(component, encoding='unicode') + '\n'
+
+
+def release_date(version, notes=RELEASE_NOTES):
+    built = build_date()
+    note = release_note(version, notes)
+    if note is None:
+        return built
+    return min(built, datetime.datetime.strptime(note['date'], '%Y-%m-%d').replace(tzinfo=datetime.timezone.utc))
+
+
+def write_flatpak_manifest(folder, version, source, screenshots_ref=None):
     rpm_version(version)
     folder.mkdir(parents=True, exist_ok=True)
     manifest = folder / f'{FLATPAK_ID}.json'
     manifest.write_text(json.dumps(flatpak_manifest(source), indent=2) + '\n')
-    (folder / f'{FLATPAK_ID}.metainfo.xml').write_text(flatpak_metainfo(version, build_date()))
+    (folder / f'{FLATPAK_ID}.metainfo.xml').write_text(flatpak_metainfo(version, release_date(version), screenshots_ref))
     (folder / 'cobalt.ini').write_text(COBALT_INI)
+    (folder / 'flathub.json').write_text(json.dumps(FLATHUB_JSON, indent=2) + '\n')
     return manifest
 
 
@@ -757,6 +864,7 @@ def main():
     flathub.add_argument('--version', required=True)
     flathub.add_argument('--sha256', required=True)
     flathub.add_argument('--out', type=pathlib.Path, required=True)
+    flathub.add_argument('--screenshots-ref', help='the tag or full commit the screenshot URLs are pinned to (default: v<version>)')
     args = parser.parse_args()
     try:
         if args.command == 'from-tarball':
@@ -764,7 +872,7 @@ def main():
         elif args.command == 'rpm':
             print(rpmbuild(args.tree.resolve(), args.destination.resolve(), args.version, 'w1T.zstdio' if args.fast else RPM_PAYLOAD))
         else:
-            print(write_flatpak_manifest(args.out, args.version, {'url': release_tarball_url(args.version), 'sha256': args.sha256}))
+            print(write_flatpak_manifest(args.out, args.version, {'url': release_tarball_url(args.version), 'sha256': args.sha256}, args.screenshots_ref))
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
 

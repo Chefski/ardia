@@ -133,10 +133,14 @@ package job red after almost every merge.
      `ardia` command);
   6. runs `scripts/linux/smoke-gpui.mjs` on the tarball under Xvfb: the layout, then `hello`, `status`, a loaded tab and
      `quit` over `ArdiaControl.sock` (layout only while the engine can't load `libardia_app.so`);
-  7. installs the `.deb` with `scripts/linux/deb-install-test.sh` in Debian 13 and Ubuntu 24.04 containers
+  7. on a full run or a release, writes the Flathub files for that tarball (`linux_formats.py flathub`, screenshots
+     pinned to the run's commit), lints the manifest with Flathub's `flatpak-builder-lint` (its image pinned by digest)
+     and validates the metainfo offline with that image's `appstreamcli`; a failure fails a full run and only warns
+     in a release, which doesn't ship these files;
+  8. installs the `.deb` with `scripts/linux/deb-install-test.sh` in Debian 13 and Ubuntu 24.04 containers
      (dependencies resolve, every library is found, `chrome-sandbox` is setuid root, the AppArmor profile only where
      the 4.0 ABI is, `apt purge` leaves nothing); a failure fails the job;
-  8. uploads the packages, their SHA-256 files and `provenance.txt` as the `linux` artifact, and the smoke report as
+  9. uploads the packages, their SHA-256 files and `provenance.txt` as the `linux` artifact, and the smoke report as
      `smoke-gpui-linux-x64`, for 14 days.
 - **Distribution packages.** On full runs the RPM verification downloads only the RPM. The Flatpak build downloads
   only the tarball and uploads one Flatpak bundle for seven days. Separate Ubuntu 24.04 and Fedora 43 jobs

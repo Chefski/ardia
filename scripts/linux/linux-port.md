@@ -613,9 +613,10 @@ a `.sha256` file beside it (`sha256sum -c <asset>.sha256` checks a download):
   It is `dev.ardia.Ardia` on Flathub's `org.freedesktop.Platform` runtime and Chromium base app, which flatpak
   fetches from Flathub on the first install. Chromium's sandbox runs through zypak, so it needs neither user
   namespaces nor a setuid helper. Your profile lives in `~/.var/app/dev.ardia.Ardia`. Updates are the same command
-  with the new release's `.flatpak` (`flatpak update` takes over once Ardia is on Flathub); Ardia says when one is out.
-  `flatpak uninstall --delete-data dev.ardia.Ardia` removes it and its data. What works differently in the sandbox is
-  under Packaging and installing › Flatpak.
+  with the new release's `.flatpak`; Ardia says when one is out. Ardia isn't on Flathub yet: the submission is ready
+  ([flathub.md](flathub.md)), and once it is live, `flatpak install flathub dev.ardia.Ardia` installs it and `flatpak update`
+  keeps it current. `flatpak uninstall --delete-data dev.ardia.Ardia` removes it and its data. What works differently
+  in the sandbox is under Packaging and installing › Flatpak.
 - **Arch: `ardia-bin`.** Build it from the release's Arch source package; `ardia-bin` isn't on the AUR yet. The
   package holds the PKGBUILD and `.SRCINFO` pinned to that release's tarball, which makepkg downloads and checks
   against its sha256:
@@ -818,8 +819,19 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
     `FLATPAK_BRANCH`. Two modules: zypak, pinned by tag and commit, and `ardia`, whose source is the release
     tarball (an `archive` with its sha256). It copies `lib/ardia` to `/app/lib/ardia`, links `/app/bin/ardia` to the
     launcher, installs `/app/etc/cobalt.ini` and exports the desktop entry, icon and metainfo under the app id.
-    `linux_formats.py flathub --version <version> --sha256 <tarball sha256> --out <folder>` writes the same manifest
-    with the published tarball's URL, its metainfo and `cobalt.ini`: the files a Flathub submission needs.
+    `linux_formats.py flathub --version <version> --sha256 <tarball sha256> --out <folder> [--screenshots-ref <tag or
+    commit>]` writes the same manifest with the published tarball's URL, its metainfo, `cobalt.ini` and
+    `flathub.json` (x86_64 only): the files a Flathub submission needs ([flathub.md](flathub.md)). Only that manifest's
+    tarball carries `x-checker-data`, a `json` checker on the latest GitHub release with `is-main-source`, so
+    Flathub's bot opens one pull request per stable release that bumps the tarball and adds the metainfo `<release>`;
+    zypak has a `git` checker on its `v*` tags.
+  - **Metainfo.** One generator (`flatpak_metainfo`) for the bundle and Flathub: Flathub's quality guidelines'
+    summary, a three-paragraph description, the screenshots in `scripts/linux/flathub/screenshots` (real captures of
+    the Flatpak, pinned to a tag or commit on `raw.githubusercontent.com`, `v<version>` by default), light and dark
+    brand colours from the site's `--golden` and `--forest`, homepage, bug tracker, source, contribute and donation
+    URLs, keywords, keyboard, pointer and touch support, a 768 px display, an OARS rating (anonymous usage data,
+    opt-in) and the last five stable releases, each with its `On Linux` lines from `apps/site/src/content/release-notes/<version>.md`
+    and a link to its notes.
   - **Sandbox.** In a Flatpak (`/.flatpak-info` and `FLATPAK_ID`), `ardia-launch` execs `cobalt`, the BaseApp's
     launcher, which starts `/app/lib/ardia/chrome` through `zypak-wrapper.sh`: zypak stands in for the setuid
     `chrome-sandbox` (kept, not setuid) with Flatpak's own sandbox. cobalt reads extra switches from
@@ -834,11 +846,12 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
   - **Updates.** `ardia-update kind` says `managed` inside a Flatpak, so Ardia only tells you about a release and
     offers its page, saying to install the new `.flatpak` (it knows it is a Flatpak by its data folder under
     `~/.var/app/dev.ardia.Ardia/`). It names no `flatpak update` command: the bundle has no remote, so that command
-    finds nothing.
+    finds nothing. Once Ardia is on Flathub, naming `flatpak update` for a Flathub install needs `ardia-update` to
+    tell it from the bundle (#4078, [flathub.md](flathub.md) › What changes in Ardia).
   - **Known limits.** Native messaging hosts (password managers' browser bridges) run outside the sandbox, so
     Flatpak Ardia can't start them (#3642). Setting Ardia as the default browser from Settings needs `xdg-settings`,
     which the runtime lacks: set it in the desktop's settings (#3643). The bundle has no remote, so `flatpak update`
-    doesn't see new releases until Ardia is on Flathub (#3645). The polkit reauthentication action can't be installed
+    doesn't see new releases until Ardia is on Flathub (#3645, the submission kit is [flathub.md](flathub.md)). The polkit reauthentication action can't be installed
     from a Flatpak, so revealing saved passwords falls back to the login password.
 
   `scripts/linux/flatpak-install-test.sh <bundle>` installs the bundle as an ordinary user in privileged

@@ -296,7 +296,8 @@ The Linux package ships on the same GitHub release. The Release workflow's `linu
   from that tarball on Flathub's runtime and Chromium base app and installed and run in Ubuntu 24.04 and Fedora 43
   containers first; one that fails to build or install is left out. `scripts/linux/linux_formats.py flathub
   --version <version> --sha256 <tarball sha256> --out <folder>` writes the manifest that points Flathub at the
-  published tarball.
+  published tarball; once Ardia is on Flathub, Flathub's bot opens the update pull request for each stable release
+  itself (`scripts/linux/flathub.md`).
 - `ardia-bin-<version>.src.tar.gz` and its `.sha256`: the Arch PKGBUILD and `.SRCINFO` pinned to that tarball, for
   `makepkg -si` without the AUR.
 

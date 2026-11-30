@@ -237,7 +237,8 @@ class FlatpakTests(unittest.TestCase):
         zypak, ardia = manifest['modules']
         self.assertEqual(zypak['name'], 'zypak')
         self.assertRegex(zypak['sources'][0]['commit'], r'^[0-9a-f]{40}$')
-        self.assertEqual(ardia['sources'][0], {'type': 'archive', **self.SOURCE})
+        self.assertEqual(ardia['sources'][0], {'type': 'archive', **self.SOURCE, 'x-checker-data': formats.RELEASE_CHECKER})
+        self.assertEqual(formats.flatpak_manifest({'path': '/x.tar.xz', 'sha256': DIGEST})['modules'][1]['sources'][0], {'type': 'archive', 'path': '/x.tar.xz', 'sha256': DIGEST})
         commands = '\n'.join(ardia['build-commands'])
         self.assertIn('ln -s ../lib/ardia/ardia-launch /app/bin/ardia', commands)
         self.assertIn('install -Dm644 cobalt.ini /app/etc/cobalt.ini', commands)
@@ -298,11 +299,98 @@ class FlatpakTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             folder = pathlib.Path(scratch)
             manifest = json.loads((folder / 'dev.ardia.Ardia.json').read_text())
-            self.assertEqual(sorted(path.name for path in folder.iterdir()), ['cobalt.ini', 'dev.ardia.Ardia.json', 'dev.ardia.Ardia.metainfo.xml'])
+            self.assertEqual(sorted(path.name for path in folder.iterdir()), ['cobalt.ini', 'dev.ardia.Ardia.json', 'dev.ardia.Ardia.metainfo.xml', 'flathub.json'])
+            self.assertEqual(json.loads((folder / 'flathub.json').read_text()), {'only-arches': ['x86_64']})
+            images = [image.text for image in ElementTree.parse(folder / 'dev.ardia.Ardia.metainfo.xml').getroot().iter('image')]
         self.assertEqual(manifest['modules'][1]['sources'][0], {
             'type': 'archive', 'sha256': DIGEST,
-            'url': 'https://github.com/ardia-browser/ardia/releases/download/v0.2.48-nightly.1/Ardia-0.2.48-nightly.1-linux-x64.tar.xz'})
+            'url': 'https://github.com/ardia-browser/ardia/releases/download/v0.2.48-nightly.1/Ardia-0.2.48-nightly.1-linux-x64.tar.xz',
+            'x-checker-data': formats.RELEASE_CHECKER})
+        self.assertTrue(images and all(image.startswith('https://raw.githubusercontent.com/ardia-browser/ardia/v0.2.48-nightly.1/') for image in images), images)
         self.assertNotEqual(run(sys.executable, LINUX / 'linux_formats.py', 'flathub', '--version', '0.2', '--sha256', DIGEST, '--out', '/tmp/x').returncode, 0)
+        with tempfile.TemporaryDirectory() as scratch:
+            commit = 'c' * 40
+            result = run(sys.executable, LINUX / 'linux_formats.py', 'flathub', '--version', '0.2.49', '--sha256', DIGEST, '--out', scratch, '--screenshots-ref', commit)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f'/ardia/{commit}/scripts/linux/flathub/screenshots/', (pathlib.Path(scratch) / 'dev.ardia.Ardia.metainfo.xml').read_text())
+            for branch in ('main', 'c' * 12, 'v0.2'):
+                result = run(sys.executable, LINUX / 'linux_formats.py', 'flathub', '--version', '0.2.49', '--sha256', DIGEST, '--out', scratch, '--screenshots-ref', branch)
+                self.assertNotEqual(result.returncode, 0, branch)
+                self.assertIn('never a branch', result.stderr)
+
+    def test_the_release_checker_finds_the_stable_tarball_in_the_latest_release(self):
+        checker = formats.RELEASE_CHECKER
+        self.assertEqual((checker['type'], checker['url'], checker['is-main-source']), ('json', 'https://api.github.com/repos/ardia-browser/ardia/releases/latest', True))
+        jq = shutil.which('jq')
+        if jq is None:
+            self.skipTest('jq')
+        release = {'tag_name': 'v0.2.50', 'published_at': '2026-12-03T10:00:00Z', 'assets': [
+            {'name': 'Ardia-0.2.50-linux-x64.tar.xz.sha256', 'browser_download_url': 'https://example.invalid/sha'},
+            {'name': 'Ardia-0.2.50-linux-x64.tar.xz', 'browser_download_url': 'https://example.invalid/tarball'},
+            {'name': 'Ardia-0.2.50-linux-x64.flatpak', 'browser_download_url': 'https://example.invalid/flatpak'}]}
+        def query(expression, *extra):
+            result = subprocess.run([jq, '-r', *extra, expression], input=json.dumps(release), capture_output=True, text=True, check=True)
+            return result.stdout.strip()
+        version = query(checker['version-query'])
+        self.assertEqual(version, '0.2.50')
+        self.assertEqual(query(checker['url-query'], '--arg', 'version', version), 'https://example.invalid/tarball')
+        self.assertEqual(query(checker['timestamp-query']), '2026-12-03T10:00:00Z')
+        self.assertEqual(formats.ZYPAK['x-checker-data']['type'], 'git')
+        self.assertRegex(formats.ZYPAK['tag'], formats.ZYPAK['x-checker-data']['tag-pattern'])
+
+    def test_the_metainfo_meets_flathubs_quality_guidelines(self):
+        component = ElementTree.fromstring(formats.flatpak_metainfo('0.2.49', datetime.datetime(2026, 11, 26, tzinfo=datetime.timezone.utc), 'd' * 40))
+        summary = component.findtext('summary')
+        self.assertLessEqual(len(summary), 35)
+        self.assertFalse(summary.endswith('.') or 'Ardia' in summary)
+        self.assertEqual({color.get('scheme_preference'): color.text for color in component.iter('color')}, formats.FLATPAK_BRANDING)
+        self.assertNotEqual(*formats.FLATPAK_BRANDING.values())
+        screenshots = component.findall('screenshots/screenshot')
+        self.assertEqual(screenshots[0].get('type'), 'default')
+        for screenshot in screenshots:
+            caption = screenshot.findtext('caption')
+            self.assertTrue(caption and not caption.endswith('.') and not caption[0].isdigit(), caption)
+            path = REPO / screenshot.findtext('image').split(f'/ardia/{"d" * 40}/', 1)[1]
+            self.assertTrue(path.is_file(), path)
+            with path.open('rb') as handle:
+                header = handle.read(24)
+            self.assertEqual(header[:8], b'\x89PNG\r\n\x1a\n')
+            width, height = int.from_bytes(header[16:20], 'big'), int.from_bytes(header[20:24], 'big')
+            self.assertTrue(width <= 2000 and height <= 1400, (path, width, height))
+        urls = {url.get('type'): url.text for url in component.findall('url')}
+        self.assertTrue({'homepage', 'bugtracker', 'vcs-browser', 'donation'} <= set(urls), urls)
+        self.assertIsNotNone(component.find("content_rating[@type='oars-1.1']"))
+        self.assertEqual(component.find('developer').get('id'), 'dev.ardia')
+        self.assertTrue(component.findall('keywords/keyword'))
+        self.assertEqual(component.find('recommends/display_length').get('compare'), 'ge')
+
+    def test_release_entries_take_their_linux_lines_from_the_release_notes(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            notes = pathlib.Path(scratch)
+            (notes / '0.3.0.md').write_text('---\ndate: 2026-12-02\nheadline: A Mac joke.\n---\n\n## New\n\n- **Split panes.** Two pages. Thanks, [@a](https://x.invalid).\n'
+                                            '- **On Linux, the Flatpak updates** with `flatpak update`. Thanks, [@narasaka](https://x.invalid/1).\n\n## Smaller\n\n'
+                                            '- On Linux, Ctrl+Shift+C copies the [address](https://x.invalid). More words here.\n')
+            (notes / '0.2.9.md').write_text('---\ndate: 2026-11-30\nheadline: Nothing for Linux.\n---\n\n## Fixed\n\n- **Mac only.** Words.\n')
+            (notes / '0.2.10-nightly.1.md').write_text('---\ndate: 2026-12-01\nheadline: A nightly.\n---\n\n- On Linux, a nightly line.\n')
+            (notes / '0.3.1.md').write_text('---\ndate: 2026-12-09\nheadline: Later.\n---\n\n- On Linux, from the future.\n')
+            (notes / '0.1.0.md').write_text('no front matter\n')
+            component = ElementTree.fromstring(formats.flatpak_metainfo('0.3.0', datetime.datetime(2026, 12, 2, tzinfo=datetime.timezone.utc), 'e' * 40, notes))
+        releases = component.findall('releases/release')
+        self.assertEqual([(release.get('version'), release.get('date'), release.get('type')) for release in releases],
+                         [('0.3.0', '2026-12-02', 'stable'), ('0.2.9', '2026-11-30', 'stable')])
+        self.assertEqual([item.text for item in releases[0].findall('description/ul/li')],
+                         ['On Linux, the Flatpak updates with flatpak update.', 'On Linux, Ctrl+Shift+C copies the address.'])
+        self.assertIsNone(releases[1].find('description'))
+        self.assertEqual([release.find("url[@type='details']").text for release in releases],
+                         ['https://ardia.dev/release-notes#0.3.0', 'https://ardia.dev/release-notes#0.2.9'])
+
+    @unittest.skipUnless(shutil.which('appstreamcli'), 'appstreamcli')
+    def test_appstreamcli_accepts_the_metainfo(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            path = pathlib.Path(scratch) / 'dev.ardia.Ardia.metainfo.xml'
+            path.write_text(formats.flatpak_metainfo('0.2.49', datetime.datetime(2026, 11, 26, tzinfo=datetime.timezone.utc), 'f' * 40))
+            result = run('appstreamcli', 'validate', '--no-net', '--pedantic', path)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == '__main__':
