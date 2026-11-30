@@ -25,12 +25,15 @@ python3 scripts/linux/linux_formats.py flathub --version "$version" --sha256 "$s
   --screenshots-ref <commit>
 ```
 
-The screenshots are `scripts/linux/flathub/screenshots/*.png`, real captures of the Flatpak built from the v0.2.49
-tarball (2000×1400, a 1000×700 window at scale 2, under Xvfb with a fresh profile). Flathub needs URLs that never change,
+The screenshots are `scripts/linux/flathub/screenshots/*.png`, real captures of the v0.2.49 Flatpak (2000×1400, a
+1000×700 window at scale 2, under Xvfb and xcompmgr with a fresh profile, read with the window's alpha so the Settings
+window's rounded corners stay transparent). The active page is a Wikipedia article, never a store page that advertises
+other apps. Flathub needs URLs that never change,
 so the metainfo points at `raw.githubusercontent.com/ardia-browser/ardia/<ref>/…`, and `--screenshots-ref` takes only a
 release tag or a full commit, never a branch. It defaults to `v<version>`. Releases up to 0.2.49 predate the screenshots,
 so a submission of 0.2.49 passes the commit on `main` that added them; from the next stable release on, the default
-works. To change the screenshots, add new files (never replace one in place) and regenerate.
+works. To change the screenshots, replace the files and regenerate with a ref that holds the new ones; the old ref
+keeps serving the old ones.
 
 ## Submitting
 
