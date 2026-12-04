@@ -163,6 +163,8 @@ RPM_RECOMMENDS = ('polkit', '/usr/bin/pkexec')
 RPM_SHARED_FOLDERS = ('/usr/share/polkit-1', '/usr/share/polkit-1/actions', '/usr/share/icons/hicolor', '/usr/share/icons/hicolor/256x256',
                       '/usr/share/icons/hicolor/256x256/apps', '/usr/share/licenses')
 RPM_PAYLOAD = 'w19T.zstdio'
+RPM_REPO_FILES = {'/etc/yum.repos.d/ardia.repo': 'ardia.repo', '/etc/zypp/repos.d/ardia.repo': 'ardia-zypper.repo'}
+RPM_REPO_FOLDERS = ('/etc/yum.repos.d', '/etc/zypp', '/etc/zypp/repos.d')
 FLATPAK_ID = 'dev.ardia.Ardia'
 FLATPAK_BRANCH = '26.08'
 FLATHUB = 'https://dl.flathub.org/repo/flathub.flatpakrepo'
@@ -470,7 +472,8 @@ def rpm_scriptlet(name):
 def rpm_spec(version, sonames, tree, date):
     optional = '|'.join(re.escape(name).replace('\\', '\\\\') for name in sorted(OPTIONAL_LIBRARIES))
     stamp = date.strftime('%a %b %d %Y')
-    owned = '\n'.join(f'%dir {folder}' for folder in RPM_SHARED_FOLDERS)
+    owned = '\n'.join(f'%dir {folder}' for folder in RPM_SHARED_FOLDERS + RPM_REPO_FOLDERS)
+    repositories = '\n'.join(f'%config(noreplace) {path}' for path in RPM_REPO_FILES)
     return f'''%global __requires_exclude {rpm_requires_exclude(sonames)}
 %global __requires_exclude_from ^/usr/lib/ardia/({optional})$
 %global __provides_exclude_from ^/usr/lib/ardia/.*$
@@ -513,6 +516,7 @@ cp -a '{tree}/.' %{{buildroot}}/
 /usr/share/polkit-1/actions/dev.ardia.linux.policy
 /usr/share/ardia
 /usr/share/licenses/ardia
+{repositories}
 
 %changelog
 * {stamp} {DEB_MAINTAINER} - {rpm_version(version)}-1
@@ -527,6 +531,10 @@ def stage_rpm_tree(root, tree, version):
     licenses = usr / 'share/licenses/ardia'
     licenses.mkdir(parents=True)
     (licenses / 'copyright').write_text(license_text(version))
+    for path, source in RPM_REPO_FILES.items():
+        target = tree / path.lstrip('/')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(HERE / 'rpm' / source, target)
     normalize_usr(tree)
     return usr
 
@@ -539,6 +547,9 @@ def rpmbuild(tree, destination, version, payload=RPM_PAYLOAD):
                      'share/polkit-1/actions/dev.ardia.linux.policy', 'share/licenses/ardia/copyright'):
         if not (usr / required).exists():
             raise ValueError(f'the .rpm tree has no usr/{required}')
+    for path in RPM_REPO_FILES:
+        if not (tree / path.lstrip('/')).is_file():
+            raise ValueError(f'the .rpm tree has no {path}')
     date = build_date()
     with tempfile.TemporaryDirectory(prefix='ardia-rpmbuild-') as scratch:
         top = pathlib.Path(scratch)

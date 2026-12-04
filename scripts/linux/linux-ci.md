@@ -21,7 +21,9 @@ Linux CI follows the Mac's prebuilt-engine model. Chromium is compiled only on a
 | `scripts/linux/release.sh` on the legacy desktop release line | Builds a versioned Linux release with the CLI, smoke-tests it and prints the upload command; the Release workflow's `linux` job runs it |
 | [`scripts/linux/linux_formats.py`](linux_formats.py) | Builds the `.deb` (its `Depends` read from the binaries), the `.rpm` (rpm's own dependency generator) and the AppImage from package.py's staged tree, and the Flatpak bundle and its Flathub manifest from the tarball |
 | [`scripts/linux/deb-install-test.sh`](deb-install-test.sh) | Installs and purges a `.deb` in Debian 13 and Ubuntu 24.04 containers |
-| [`scripts/linux/rpm-install-test.sh`](rpm-install-test.sh) | Installs, upgrades and removes an `.rpm` in Fedora 43 and AlmaLinux 9 (dnf) and openSUSE Tumbleweed (zypper) containers |
+| [`scripts/linux/rpm-install-test.sh`](rpm-install-test.sh) | Signs an `.rpm` with a key made for the run, then installs it, upgrades to it from a file and from its signed repository, refuses tampered metadata and a package signed by another key, and removes it, in Fedora 43 and AlmaLinux 9 (dnf) and openSUSE Tumbleweed (zypper) containers |
+| [`scripts/linux/rpm/`](rpm) | The `.rpm`'s scriptlets and repository files (`ardia.repo` for dnf, `ardia-zypper.repo`), the public signing key `ardia.asc`, `new-signing-key.sh` (makes the key), `sign-release.sh` (signs the `.rpm` and builds and signs its dnf and zypper repository), `repodata.py` (checks that repository), `previous-repodata.sh` (what a stable carries of the last one's) and the install test's helpers |
+| [`scripts/linux/release-assets.sh`](release-assets.sh) | Checks a Linux release folder can ship and lists its uploads: the packages and their `.sha256` files, the signed `.rpm` and, for a stable, its repository |
 | [`scripts/linux/flatpak-install-test.sh`](flatpak-install-test.sh) | Installs, runs and uninstalls the Flatpak bundle in Ubuntu 24.04 and Fedora 43 containers |
 | [`scripts/linux/arch/`](arch) | The Arch package `ardia-bin`: PKGBUILD and `.SRCINFO`, `update-pkgbuild.sh` to point them at a release, `publish-aur.sh` to push them to the AUR |
 
@@ -138,7 +140,9 @@ package job red after almost every merge.
      the 4.0 ABI is, `apt purge` leaves nothing); a failure fails the job;
   8. uploads the packages, their SHA-256 files and `provenance.txt` as the `linux` artifact, and the smoke report as
      `smoke-gpui-linux-x64`, for 14 days.
-- **Distribution packages.** On full runs the RPM verification downloads only the RPM. The Flatpak build downloads
+- **Distribution packages.** On full runs the RPM verification downloads only the RPM, and
+  `rpm-install-test.sh` signs it and its repository with a key made for the run (pull requests never see
+  `LINUX_RPM_GPG_PRIVATE_KEY`). The Flatpak build downloads
   only the tarball and uploads one Flatpak bundle for seven days. Separate Ubuntu 24.04 and Fedora 43 jobs
   download that bundle and run
   `scripts/linux/flatpak-install-test.sh` in parallel. Each install test gates the workflow.
@@ -247,11 +251,77 @@ The `linux-sign` job, the only one that sees the `LINUX_UPDATE_ED_PRIVATE_KEY` s
 signs `Ardia-<version>-linux-update.txt` with `scripts/linux/sign-update.mjs`, which refuses a key that doesn't match
 `scripts/linux/linux-update.pem`; it uploads the manifest and its `.sig` as the `linux-update` artifact. When signing
 fails, `publish` warns and the release ships without them, so installed Linux apps fall back to the release page for it.
-`publish` puts that artifact in `dist/<version>/linux/`, and `publish.sh` attaches the assets to the GitHub release it
-creates. It refuses a Linux folder whose provenance names an inexact engine or uncommitted changes. A dry run
-publishes nothing. When the `linux` job fails, usually because the release's engine key has no published Linux
-engine, the Mac release still ships: `publish` warns and the release has no Linux assets until someone builds them
-with `release.sh` and uploads them by hand.
+The `linux-rpm-sign` job, the only one that sees the `LINUX_RPM_GPG_PRIVATE_KEY` secret (the ASCII-armored private
+half of `scripts/linux/rpm/ardia.asc`, no passphrase), installs `rpm`, `createrepo-c`, `gnupg` and `python3` from apt
+and runs `scripts/linux/rpm/sign-release.sh` on the `linux` artifact: it signs the `.rpm`, verifies it against
+`scripts/linux/rpm/ardia.asc` in a scratch rpmdb, rewrites its `.sha256` and the `rpm` line of `provenance.txt`, adds
+`rpm signed <fingerprint> <sha256 of the signed .rpm>`, and builds and signs the repository metadata
+(`ardia-rpm-repodata-*`, [linux-port.md](linux-port.md) › Packaging and installing › RPM package), adding
+`rpm repo <sha256 of repomd.xml> <sha256 of repomd.xml.asc>`. It uploads those as the `linux-rpm` artifact, which
+`publish` lays over the `linux` one only when the job succeeded, says it signed, and the artifact downloaded whole
+(its download step may fail without failing `publish`). A missing secret, a key that isn't the committed one, a
+signature that doesn't verify or an upload that fails ends the job in failure, and then `publish` deletes the
+unsigned `.rpm`, adds `rpm dropped: the linux-rpm-sign job ended <result>, so it isn't signed` and warns: a release
+never ships an unsigned `.rpm`. An `.rpm` that `linux` already dropped leaves the job nothing to sign.
+
+`publish` puts those artifacts in `dist/<version>/linux/` and runs `scripts/linux/release-assets.sh` on it before it
+tags; `publish.sh` runs it again to collect the uploads and attaches them to the GitHub release it creates.
+`release-assets.sh` refuses a Linux folder whose provenance names an inexact engine or uncommitted changes, and an
+`.rpm` whose sha256 isn't the one on the `rpm signed` line. A stable also ships the `ardia-rpm-repodata-*` files
+(`https://ardia.dev/rpm/stable/` redirects to the latest stable release's), checked by `scripts/linux/rpm/repodata.py`
+against the checksums `repomd.xml` lists and against the signed `.rpm`'s sha256 and version, with `repomd.xml` and
+`.asc` the pair on the `rpm repo` line and, where gpg is installed, verified again against
+`scripts/linux/rpm/ardia.asc`. A nightly's `.rpm` is signed but its metadata isn't attached, since `releases/latest`
+never points at a prerelease.
+
+For every stable, `publish.sh` runs `scripts/linux/rpm/previous-repodata.sh` on the latest stable's
+`ardia-rpm-repodata-*` files. It keeps them only once every downloaded file matches the `digest` GitHub lists for
+that asset, `repodata.py` finds them whole, the `.asc` verifies with `ardia.asc` (gpg: GitHub's macos-15 image ships
+it, and `publish` installs it with Homebrew where it's missing; without it the pair is checked against the asset
+digests only, and it says so), and the `.rpm` they offer is still on its release at the sha256 they give, by that
+asset's `digest`. A stable without a signed `.rpm` (Linux not requested, or the `.rpm` dropped) carries them all
+over, so the repository keeps offering that older release. A stable with its own repository keeps only the previous
+stable's hashed metadata files (not its `repomd.xml` or `.asc`) beside its own: a client that fetched the old
+`repomd.xml` just before `releases/latest` moved still finds the `<hash>-primary.xml.gz` it names. The `repomd.xml`
+and `.asc` pair can still straddle the move for the seconds it takes, and then the signature doesn't match; dnf and
+zypper skip the repository and get it right on their next refresh. Any check failing leaves the previous files behind
+with a warning, never stopping the release: with no repository of its own, `https://ardia.dev/rpm/stable/` is then
+empty until a stable ships a signed `.rpm`, which dnf skips and zypper warns about.
+
+A dry run publishes nothing. When the `linux` job fails, usually because the release's engine key has no published
+Linux engine, the Mac release still ships: `publish` warns and the release has no Linux assets until someone builds
+them with `release.sh` and uploads them by hand. `release.sh` prints that upload without the `.rpm`, which it builds
+unsigned, then the `sign-release.sh` step and a second upload of the signed `.rpm`, its `.sha256` and, for a stable,
+the `ardia-rpm-repodata-*` files with `--clobber`, replacing the repository `publish.sh` carried over.
+
+### The rpm signing key
+
+The `.rpm` and its repository are signed with one RSA 4096 OpenPGP key. To make the first one:
+
+1. run `scripts/linux/rpm/new-signing-key.sh`: it makes the key in a throwaway GNUPGHOME, writes the public key to
+   `scripts/linux/rpm/ardia.asc` and `apps/site/public/rpm/ardia.asc`, and the private key to a new 0600 file whose
+   path it prints. It never uploads anything;
+2. `gh secret set LINUX_RPM_GPG_PRIVATE_KEY -R ardia-browser/ardia < <that file>`, then delete the file;
+3. commit both public key files and deploy the site (`infra/site/deploy.sh`), so `https://ardia.dev/rpm/ardia.asc`
+   serves the key dnf and zypper import.
+
+Replacing it never adds or removes a URL: `https://ardia.dev/rpm/ardia.asc` serves every key that has ever signed
+for Ardia, in one armored file, and every `gpgkey` any client was given keeps resolving. dnf5, dnf4 and zypper import
+whichever key in that file signed what they fetch, and `rpm --import` of it imports all of them; checked in Fedora 43,
+AlmaLinux 9 and Tumbleweed containers on 2026-11-30, for a fresh install with package and `repomd.xml` signed by the
+old or by the new key, and for a system that installed from the old key alone and then upgraded once the file held
+both and the release was signed by the new one. (A second `gpgkey` URL works too, but a URL that ever stops
+answering makes dnf fail the whole repository, so there is only ever the one.) To rotate:
+
+1. make the new key into scratch files, `new-signing-key.sh --public <scratch>/new.asc --private <file>`, and append
+   it: `cat <scratch>/new.asc >> scripts/linux/rpm/ardia.asc`, the same to `apps/site/public/rpm/ardia.asc`;
+2. commit both and deploy the site, so the one URL serves the old and the new key. Releases are still signed with the
+   old key, which installs already trust;
+3. set `LINUX_RPM_GPG_PRIVATE_KEY` to the new key. `sign-release.sh` signs with any key `ardia.asc` holds, so the
+   next release is signed with the new key, and dnf and zypper fetch `gpgkey` and import it the first time they meet
+   it (dnf asks once, or takes it with `-y`; zypper asks to trust it);
+4. keep the old key in `ardia.asc` for good: older releases, and a repository `publish.sh` carries forward, stay
+   signed with it. Remove a key only when it is compromised, which is when installs should stop trusting it.
 
 ### The AUR
 

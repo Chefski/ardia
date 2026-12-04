@@ -521,6 +521,63 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  linux-rpm-sign:
+    needs: [linux]
+    if: ${{ !cancelled() && needs.linux.result == 'success' }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/linux
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: linux
+          path: ${{ runner.temp }}/linux
+      - name: Sign the .rpm and build its dnf and zypper repository
+        id: sign
+        env:
+          LINUX_RPM_GPG_PRIVATE_KEY: ${{ secrets.LINUX_RPM_GPG_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          rpm_name="Ardia-$VERSION-linux-x64.rpm"
+          if [ ! -f "$RUNNER_TEMP/linux/$rpm_name" ]; then
+            echo "- Linux: no .rpm to sign ($(grep -m1 '^rpm dropped' "$RUNNER_TEMP/linux/provenance.txt" || echo 'left out'))" >> "$GITHUB_STEP_SUMMARY"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$LINUX_RPM_GPG_PRIVATE_KEY" ]; then
+            echo "::error::no LINUX_RPM_GPG_PRIVATE_KEY secret, so v$VERSION can't carry a signed .rpm or its dnf and zypper repository: the release leaves the .rpm out (scripts/linux/rpm/new-signing-key.sh makes the key, scripts/linux/linux-ci.md)"
+            exit 1
+          fi
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends rpm createrepo-c gnupg python3
+          key="$RUNNER_TEMP/linux-rpm-key.asc"
+          install -m 600 /dev/null "$key"
+          printf '%s\n' "$LINUX_RPM_GPG_PRIVATE_KEY" > "$key"
+          scripts/linux/rpm/sign-release.sh --dir "$RUNNER_TEMP/linux" --key "$key"
+          mkdir -p "$RUNNER_TEMP/linux-rpm"
+          cp "$RUNNER_TEMP/linux/$rpm_name" "$RUNNER_TEMP/linux/$rpm_name.sha256" "$RUNNER_TEMP/linux/provenance.txt" "$RUNNER_TEMP/linux"/ardia-rpm-repodata-* "$RUNNER_TEMP/linux-rpm/"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+          {
+            echo "- Linux: .rpm signed ($(sed -n 's/^rpm signed //p' "$RUNNER_TEMP/linux/provenance.txt")), repository metadata built"
+            (cd "$RUNNER_TEMP/linux-rpm" && ls ardia-rpm-repodata-*) | sed 's/^/    /'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        name: Remove the key
+        run: rm -f "$RUNNER_TEMP/linux-rpm-key.asc"
+      - if: steps.sign.outputs.signed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-rpm
+          path: ${{ runner.temp }}/linux-rpm
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
   windows:
     needs: preflight
     if: ${{ inputs.windows }}
@@ -532,7 +589,7 @@ jobs:
       version: ${{ inputs.version }}
 
   publish:
-    needs: [preflight, checks, sign, gpui-smoke, linux, linux-sign, windows]
+    needs: [preflight, checks, sign, gpui-smoke, linux, linux-sign, linux-rpm-sign, windows]
     if: ${{ !cancelled() && needs.checks.result == 'success' && needs.sign.result == 'success' && needs.gpui-smoke.result == 'success' }}
     runs-on: blacksmith-6vcpu-macos-15
     timeout-minutes: 30
@@ -568,6 +625,42 @@ jobs:
         with:
           name: linux-update
           path: dist/${{ inputs.version }}/linux
+      - if: needs.linux.result == 'success' && needs.linux-rpm-sign.result == 'success' && needs.linux-rpm-sign.outputs.signed == 'true'
+        id: linux-rpm
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: linux-rpm
+          path: ${{ runner.temp }}/linux-rpm
+      - name: The signed .rpm and its repository
+        if: needs.linux.result == 'success'
+        env:
+          SIGNED: ${{ needs.linux-rpm-sign.result == 'success' && needs.linux-rpm-sign.outputs.signed == 'true' }}
+          SIGN_RESULT: ${{ needs.linux-rpm-sign.result }}
+          DOWNLOAD_RESULT: ${{ steps.linux-rpm.outcome }}
+        run: |
+          set -euo pipefail
+          linux="dist/$VERSION/linux"
+          rpm="$linux/Ardia-$VERSION-linux-x64.rpm"
+          signed="$RUNNER_TEMP/linux-rpm"
+          reason="the linux-rpm-sign job ended $SIGN_RESULT"
+          if [ "$SIGNED" = true ]; then
+            reason="the linux-rpm artifact didn't download whole (its download step: $DOWNLOAD_RESULT)"
+            if [ "$DOWNLOAD_RESULT" = success ] && [ -f "$signed/$(basename "$rpm")" ] && [ -f "$signed/$(basename "$rpm").sha256" ] \
+              && [ -f "$signed/provenance.txt" ] && grep -q '^rpm signed ' "$signed/provenance.txt"; then
+              cp -f "$signed/"* "$linux/"
+              exit 0
+            fi
+          fi
+          if [ -f "$rpm" ]; then
+            rm -f "$rpm" "$rpm.sha256"
+            echo "rpm dropped: $reason, so it isn't signed" >> "$linux/provenance.txt"
+            echo "::warning::$reason, so v$VERSION ships without the .rpm rather than unsigned: sign it with scripts/linux/rpm/sign-release.sh and upload it, its .sha256 and, for a stable, its ardia-rpm-repodata-* files by hand"
+            echo "- Linux: the .rpm is left out ($reason)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: gpg, to check a carried rpm repository's signature
+        continue-on-error: true
+        run: command -v gpg >/dev/null || brew install gnupg
       - name: Linux assets complete
         if: needs.linux.result == 'success'
         run: scripts/linux/release-assets.sh "dist/$VERSION/linux" "$VERSION" >/dev/null || { echo "::error::the Linux build can't ship as $VERSION (above), so v$VERSION isn't tagged"; exit 1; }

@@ -57,13 +57,17 @@ done <<<"$delta_lines"
 echo "PASS  $deltas Sparkle delta(s) join the release"
 "$root/scripts/release/check-packages.sh" "$dist" "$version" || die "the update zip or the DMG isn't laid out as installs expect (scripts/release/check-packages.sh)"
 linux="$dist/linux"
+new_repodata=()
 if [ -d "$linux" ]; then
   linux_assets="$("$root/scripts/linux/release-assets.sh" "$linux" "$version")" \
     || die "the Linux build in $linux can't ship as $version (above)"
   while IFS= read -r asset; do
-    [ -n "$asset" ] && assets+=("$asset")
+    [ -n "$asset" ] || continue
+    assets+=("$asset")
+    case "${asset##*/}" in ardia-rpm-repodata-*) new_repodata+=("$asset") ;; esac
   done <<<"$linux_assets"
   echo "PASS  the Linux assets join the release"
+  [ ${#new_repodata[@]} -eq 0 ] || echo "PASS  the dnf and zypper repository of the signed .rpm joins the release"
   linux_update="$linux/Ardia-$version-linux-update.txt"
   if [ -f "$linux_update" ] && [ -f "$linux_update.sig" ]; then
     assets+=("$linux_update" "$linux_update.sig")
@@ -113,6 +117,13 @@ trap 'release_lock; rm -rf "$work"' EXIT
 trap 'exit 130' INT TERM HUP
 take_lock "$version" "$dry" "$break_lock"
 stable_tag="$(latest_stable_tag)"
+if [ "$channel" = stable ]; then
+  previous_repodata="$("$root/scripts/linux/rpm/previous-repodata.sh" --repo "$REPO" --tag "$stable_tag" --scratch "$work" ${new_repodata[@]+"${new_repodata[@]}"})" \
+    || die "scripts/linux/rpm/previous-repodata.sh couldn't run (above)"
+  while IFS= read -r asset; do
+    [ -n "$asset" ] && assets+=("$asset")
+  done <<<"$previous_repodata"
+fi
 
 merged="$feed"
 [ "$dry" = 1 ] && merged="$work/appcast.xml"

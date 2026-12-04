@@ -10,7 +10,8 @@ builds lib/ardia/ardia-update-verify (scripts/linux/update-verify.sh), prepares
 uBlock Origin via crates/ardia-app/resources/ubo.sh, packages
 Ardia-<version>-linux-x64.tar.xz with lib/ardia/VERSION and the CLI, and the
 same build as Ardia-<version>-linux-x64.deb and .AppImage and, from the
-tarball, Ardia-<version>-linux-x64.rpm and the Flatpak bundle
+tarball, Ardia-<version>-linux-x64.rpm (unsigned: scripts/linux/rpm/sign-release.sh
+signs it and writes its dnf and zypper repository) and the Flatpak bundle
 Ardia-<version>-linux-x64.flatpak (dev.ardia.Ardia), writes
 ardia-bin-<version>.src.tar.gz (the Arch PKGBUILD and .SRCINFO pinned to that
 tarball), the .sha256 files and provenance.txt, runs scripts/linux/smoke-gpui.mjs
@@ -117,6 +118,7 @@ release_output_entry() {
     ardia-bin-*.src.tar.gz|ardia-bin-*.src.tar.gz.sha256) return 0 ;;
     ardia-cli-*-linux-x64.tar.gz|ardia-cli-*-linux-x64.tar.gz.sha256) return 0 ;;
     Ardia-*-linux-update.txt|Ardia-*-linux-update.txt.sig) return 0 ;;
+    ardia-rpm-repodata-*) return 0 ;;
   esac
   return 1
 }
@@ -332,7 +334,9 @@ echo
 [ -z "$dirty" ] || echo "NOT a release: built with uncommitted changes."
 du -sh "${built_names[@]/#/$out/}" "$out/$cli_name"
 upload=()
-for built in "${built_names[@]}" "$cli_name"; do upload+=("$out/$built" "$out/$built.sha256"); done
+for built in "${built_names[@]}" "$cli_name"; do
+  [ "$built" = "$rpm_name" ] || upload+=("$out/$built" "$out/$built.sha256")
+done
 echo
 if [ "$release_build" = 0 ]; then
   echo "Self-update manifest: $out/$update_name, UNSIGNED (a test build)."
@@ -354,6 +358,17 @@ echo "publish it on the v$version release (made by the macOS release) with:"
 printf '  gh release upload v%s -R %s' "$version" "$REPO"
 printf ' %q' "${upload[@]}"
 printf '\n'
+if [ -z "$rpm_dropped" ]; then
+  echo "The .rpm is UNSIGNED, so that command leaves it out. Sign it and build its dnf and zypper repository with"
+  printf '  scripts/linux/rpm/sign-release.sh --dir %q --key <LINUX_RPM_GPG_PRIVATE_KEY file>\n' "$out"
+  if [ "$channel" = stable ]; then
+    echo "then upload the signed .rpm, its .sha256 and the repository, replacing the one publish.sh carried from the stable before:"
+    printf '  gh release upload v%s -R %s --clobber %q %q %q/ardia-rpm-repodata-*\n' "$version" "$REPO" "$out/$rpm_name" "$out/$rpm_name.sha256" "$out"
+  else
+    echo "then upload the signed .rpm and its .sha256 (a nightly carries no repository):"
+    printf '  gh release upload v%s -R %s %q %q\n' "$version" "$REPO" "$out/$rpm_name" "$out/$rpm_name.sha256"
+  fi
+fi
 if [ "$channel" = stable ]; then
   echo "then, unless the Release workflow's aur job did it, move the AUR package to it:"
   printf '  scripts/linux/arch/publish-aur.sh %s --package %q\n' "$version" "$out/$package_name"

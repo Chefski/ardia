@@ -289,9 +289,15 @@ The Linux package ships on the same GitHub release. The Release workflow's `linu
   The `.deb` is installed and purged in Debian 13 and Ubuntu 24.04 containers first; one that fails is left out and
   the rest ships ([linux-ci.md](../../scripts/linux/linux-ci.md) › Linux releases).
 - `Ardia-<version>-linux-x64.rpm` and its `.sha256`: the same build as an RPM package for dnf and zypper (setuid
-  sandbox helper, polkit policy without the self-update action, AppArmor profile, `Requires` from rpm's generator),
-  installed, upgraded and removed in Fedora 43, AlmaLinux 9 and openSUSE Tumbleweed containers first; one that fails to build,
-  fails the smoke gate or fails to install is left out and the rest ships.
+  sandbox helper, polkit policy without the self-update action, AppArmor profile, `Requires` from rpm's generator,
+  `/etc/yum.repos.d/ardia.repo` and `/etc/zypp/repos.d/ardia.repo`), installed, upgraded and removed in Fedora 43,
+  AlmaLinux 9 and openSUSE Tumbleweed containers first, then signed by the `linux-rpm-sign` job
+  (`LINUX_RPM_GPG_PRIVATE_KEY`); one that fails to build, fails the smoke gate, fails to install or isn't signed is left
+  out and the rest ships.
+- On a stable release, `ardia-rpm-repodata-repomd.xml`, its `.asc` and the `ardia-rpm-repodata-<hash>-*.xml.gz` it
+  lists: the signed dnf and zypper repository of that `.rpm`, which `https://ardia.dev/rpm/stable/` redirects to
+  through `releases/latest`. A stable without a signed `.rpm` gets the previous stable's copied over, so installs keep
+  that release on offer.
 - `Ardia-<version>-linux-x64.flatpak` and its `.sha256`: the single-file Flatpak bundle of `dev.ardia.Ardia`, built
   from that tarball on Flathub's runtime and Chromium base app and installed and run in Ubuntu 24.04 and Fedora 43
   containers first; one that fails to build or install is left out. `scripts/linux/linux_formats.py flathub

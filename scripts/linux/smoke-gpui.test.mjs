@@ -6,7 +6,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { backtraceCommand, captureBacktrace, checkLayout, crashedBeforeSocket, parseArgs, parseProcStat, quitOnceReady, resolveAppLayout, runSmoke, statusReady, tabLoaded, watchProcessFamily } from "./smoke-gpui.mjs";
+import { backtraceCommand, captureBacktrace, checkLayout, crashedBeforeSocket, parseArgs, parseProcStat, quitOnceReady, resolveAppLayout, RPM_REPOSITORY_FILES, runSmoke, statusReady, tabLoaded, watchProcessFamily } from "./smoke-gpui.mjs";
 
 function makeTempDir(t, beforeRemoving = () => {}) {
   const dir = mkdtempSync(join(tmpdir(), "smoke-gpui-test-"));
@@ -452,6 +452,23 @@ test("a tab is only loaded once list_tabs says loading is false", () => {
   assert.equal(tabLoaded({ url, title: "Ardia GPUI Smoke" }, url, 1), false);
   assert.equal(tabLoaded({ url, title: "Ardia GPUI Smoke", loading: 0 }, url, 1), false);
   assert.equal(tabLoaded({ url, title: "Ardia GPUI Smoke", loading: false }, url, 1), true);
+});
+
+test("an .rpm without its dnf or zypper repository file fails the layout check", (t) => {
+  const root = makeTempDir(t);
+  const runtime = join(root, "usr/lib/ardia");
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(join(runtime, "chrome"), "bin");
+  writeFileSync(join(runtime, "libardia_app.so"), "so");
+  writeFileSync(join(runtime, "ardia-launch"), "#!/bin/sh\n");
+  chmodSync(join(runtime, "ardia-launch"), 0o755);
+  const packaged = { format: "rpm", root, runtime, launcher: join(runtime, "ardia-launch") };
+  for (const repository of RPM_REPOSITORY_FILES) {
+    assert.throws(() => checkLayout(packaged), new RegExp(`no /${repository.replaceAll(".", "\\.")}`));
+    mkdirSync(join(root, repository, ".."), { recursive: true });
+    writeFileSync(join(root, repository), "[ardia]\n");
+  }
+  assert.equal(checkLayout(packaged).hasUbo, false);
 });
 
 test("a package without its launcher fails the layout check while a raw app directory keeps the chrome fallback", (t) => {

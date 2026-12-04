@@ -41,6 +41,8 @@ on:
       - "scripts/engine/linux-fixtures.sh"
       - "scripts/ci/tsx-test-loader.mjs"
       - "scripts/linux/**"
+      - "apps/site/public/rpm/**"
+      - "infra/site/nginx.conf"
       - "scripts/lib/**"
       - "scripts/agent/locked"
       - "scripts/release/official-plugins.py"

@@ -227,7 +227,7 @@ jobs:
           fi
       - name: Linux packaging and smoke script tests
         run: |
-          node --test scripts/linux/ardia-launch.test.mjs scripts/linux/ardia-update.test.mjs scripts/linux/sign-update.test.mjs scripts/linux/smoke-gpui.test.mjs
+          node --test scripts/linux/ardia-launch.test.mjs scripts/linux/ardia-update.test.mjs scripts/linux/sign-update.test.mjs scripts/linux/smoke-gpui.test.mjs scripts/linux/release-assets.test.mjs
           python3 -m unittest discover -s scripts/linux -p 'test_*.py' -v
           python3 -m unittest discover -s engine/patches/build/tests -p 'test_linux_distro_packages.py' -v
       - name: Download uBlock Origin
@@ -386,11 +386,11 @@ jobs:
           echo "deb dropped: it failed scripts/linux/deb-install-test.sh in run $GITHUB_RUN_ID" >> "$RUNNER_TEMP/linux/provenance.txt"
           echo "::warning::Ardia-$VERSION-linux-x64.deb failed its install test (above), so the release ships without it"
           echo "- Linux: the .deb failed its install test and is left out" >> "$GITHUB_STEP_SUMMARY"
-      - name: RPM package installs
+      - name: RPM package, signed with a key made for this run, installs and updates from its repository
         id: rpm-install
         if: ${{ !cancelled() && (steps.release-build.outcome == 'success' || (steps.ci-package.outcome == 'success' && env.FULL == 'true')) }}
         continue-on-error: ${{ inputs.version != '' }}
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: |
           set -euo pipefail
           if [ ! -f "$RUNNER_TEMP/linux/Ardia-$VERSION-linux-x64.rpm" ]; then

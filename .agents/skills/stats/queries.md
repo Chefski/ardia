@@ -143,6 +143,10 @@ SELECT properties['version'] AS v, countIf(properties['first'] = 'true') AS firs
 FROM telemetry.events WHERE event = 'update_check' AND match(v, '^[0-9]+\\.[0-9]+\\.[0-9]+$')
 GROUP BY v ORDER BY v;
 
+-- dnf and zypper checks of the .rpm repository per day and client (nginx, like update_check; no version is sent)
+SELECT toDate(timestamp) AS day, properties['client'] AS client, count() AS checks
+FROM telemetry.events WHERE event = 'rpm_repo_check' GROUP BY day, client ORDER BY day DESC, client;
+
 -- Opted-in app users by version, last 7 days
 SELECT properties['$app_version'] AS version, uniqExact(distinct_id)
 FROM telemetry.events WHERE APP AND timestamp > now() - INTERVAL 7 DAY GROUP BY version ORDER BY 2 DESC;

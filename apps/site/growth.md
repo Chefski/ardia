@@ -102,6 +102,12 @@ takes effect with the first release after 0.2.13):
   User-Agent is the app's Sparkle (`Ardia/<version> Sparkle/…`) count. Nothing else is passed on: no IP
   (so no country), no headers, no cookie, a fixed `distinct_id` (`update-check`). The redirect never waits on
   the count; if the collector is down or slow, the update still works.
+- **rpm repository checks:** dnf and zypper on an `.rpm` install fetch
+  `https://ardia.dev/rpm/stable/repodata/repomd.xml` when they refresh, which nginx redirects to the latest stable
+  release's `ardia-rpm-repodata-repomd.xml` while it mirrors `rpm_repo_check { client }`: `client` is `dnf`,
+  `zypper`, `packagekit` or `other`, read from the User-Agent, with the same fixed `distinct_id` (`rpm-repo-check`),
+  day timestamp and nothing else passed on. dnf refreshes about every 48 hours and zypper on each `refresh` or
+  `update`, so it counts rpm installs that look for updates, not users.
 - **First launch:** the app adds `first=1` to its first check ever (`packages/shell/ios/AppUpdater.swift`,
   Sparkle's `feedParameters`). Sparkle checks at the first launch (automatic checks are on in Info.plist),
   so `first` per version ≈ copies of that version that were installed and opened. A first check made while

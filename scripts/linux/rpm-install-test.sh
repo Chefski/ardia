@@ -2,16 +2,43 @@
 set -euo pipefail
 usage='usage: scripts/linux/rpm-install-test.sh <Ardia-<version>-linux-x64.rpm> [--older <older .rpm>] [<image>...]
 
-Installs the .rpm in fresh containers (docker or podman) with the distribution'"'"'s
-own package manager, dnf on Fedora and AlmaLinux and zypper on openSUSE, and checks that its
-dependencies resolve, every library chrome needs is found, ardia --version
-runs, chrome-sandbox is setuid root, the desktop entries validate and run
-/usr/bin/ardia, the icon and the polkit policy are there without the self-update
-action, ardia-update leaves updates to the package manager (kind: managed),
-rpm --verify passes, the AppArmor profile is written only where AppArmor reads
-the 4.0 ABI, an older build upgrades to this one (its own files go, one ardia
-stays), and removing it leaves the file system as it was before the install
-(the desktop and icon caches the distribution regenerates aside).
+Signs the .rpm and an older build with a throwaway key the way the release
+does (scripts/linux/rpm/sign-release.sh, in ubuntu:24.04), then installs them
+in fresh containers (docker or podman) with the distribution'"'"'s own package
+manager, dnf on Fedora and AlmaLinux and zypper on openSUSE, and checks that:
+rpm -K verifies both with that key and not with another; on a fresh system
+with https://ardia.dev/rpm/ardia.repo (dnf config-manager) or
+https://ardia.dev/rpm/ardia-zypper.repo (zypper addrepo) added, dnf install
+and zypper install refuse a repomd.xml changed after signing and a package
+signed by another key, then install this one with gpgcheck and repo_gpgcheck
+on (dnf importing the key from gpgkey; zypper runs this last, with the key
+already imported); zypper refuses the
+.rpm until its key is imported (rpm --import https://ardia.dev/rpm/ardia.asc)
+and then installs it without --allow-unsigned-rpm; installing it subscribes the
+system to https://ardia.dev/rpm/stable/ (/etc/yum.repos.d/ardia.repo and
+/etc/zypp/repos.d/ardia.repo, %config(noreplace), scripts/linux/rpm/ardia.repo
+and ardia-zypper.repo), from which the older build
+upgrades to this one with gpgcheck and repo_gpgcheck on (dnf upgrade, zypper
+refresh and update), while a repomd.xml changed after signing and a package
+signed by another key are refused; its dependencies resolve, every library
+chrome, libardia_app.so and the plugin host need is found, the retired ardia-ui
+is gone, ardia --version runs, chrome-sandbox is setuid root, the desktop
+entries validate and run /usr/bin/ardia, the icon and the polkit policy are
+there without the self-update action, ardia-update leaves updates to the
+package manager (kind: managed), rpm --verify passes, the AppArmor profile is
+written only where AppArmor reads the 4.0 ABI, an older build upgrades to this
+one from its file (its own files go, one ardia stays), removing it leaves the
+file system as it was before the install (the desktop and icon caches the
+distribution regenerates aside) but for an edited ardia.repo, which rpm keeps
+as ardia.repo.rpmsave.
+
+The repository is served over HTTPS by a sidecar container
+(scripts/linux/rpm/test-repo-server.py, in python:3.13-alpine) that answers for
+ardia.dev, github.com and release-assets.githubusercontent.com on a private
+container network, with a throwaway certificate authority the test container
+trusts: it redirects as infra/site/nginx.conf and GitHub'"'"'s release downloads
+do, so the packaged repository files are what is tested. Each image gets its own
+network and server, and the images run side by side.
 
   --older RPM   the build to upgrade from; by default one is made from this
                 .rpm with the version before it (X becomes X-nightly.1,
@@ -26,7 +53,7 @@ covers the profile. dnf retries each download 5
 times, zypper each repository refresh 5 times 30 s apart, from the third try on
 from downloadcontent.opensuse.org rather than a mirror (a Tumbleweed mirror can lag
 a new snapshot), and each install 3 times, and each image pull is tried 3 times,
-so one network flake does not fail the test.'
+so one network flake does not fail the test. It needs openssl on the host.'
 
 rpm_file=""
 older=""
@@ -45,7 +72,11 @@ done
 [ ${#images[@]} -gt 0 ] || images=(fedora:43 almalinux:9 opensuse/tumbleweed)
 engine=$(command -v docker || command -v podman || true)
 [ -n "$engine" ] || { echo "rpm-install-test.sh: docker or podman is required" >&2; exit 1; }
+command -v openssl >/dev/null || { echo "rpm-install-test.sh: openssl is required" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd -P)
+signer=ubuntu:24.04
+server_image=python:3.13-alpine
+tag="ardia-rpm-test-$$"
 
 pull() {
   local attempt
@@ -58,7 +89,17 @@ pull() {
 }
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+cleanup() {
+  local index
+  for index in "${!images[@]}"; do
+    "$engine" rm -f "$tag-server-$index" "$tag-check-$index" >/dev/null 2>&1 || true
+    "$engine" network rm "$tag-$index" >/dev/null 2>&1 || true
+  done
+  "$engine" run --rm -v "$work:/work" "$signer" rm -rf /work/served >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
 chmod 0755 "$work"
 
 generated_older=0
@@ -79,118 +120,84 @@ if [ -z "$older" ]; then
       older="$version-nightly.1"
     fi
     mkdir -p /tmp/tree && cd /tmp/tree
-    rpm2cpio /pkg/new.rpm | cpio -idm --quiet
+    rpm2cpio /pkg/new.rpm > /tmp/payload.cpio
+    cpio -idm --quiet < /tmp/payload.cpio
+    rm /tmp/payload.cpio
     echo "$older" > usr/lib/ardia/VERSION
     echo older > usr/lib/ardia/older-build-only
     python3 -I /scripts/linux_formats.py rpm --fast --tree /tmp/tree --version "$older" --destination /out/older.rpm >/dev/null
+    chmod 0644 /out/older.rpm
     echo "older build $older"
   ' || { echo "FAIL could not make the older build"; exit 1; }
   older="$work/older.rpm"
 fi
 
-check='
-set -euo pipefail
-fail() { echo "FAIL $*"; exit 1; }
-if command -v zypper >/dev/null; then
-  family=zypper
-  install() { local try; for try in 1 2 3; do zypper -q -n --no-gpg-checks install --allow-unsigned-rpm "$@" && return 0; [ "$try" = 3 ] || sleep 10; done; return 1; }
-  remove() { zypper -q -n remove "$@"; }
-  refreshed() {
-    local try
-    for try in 1 2 3 4 5; do
-      [ "$try" != 3 ] || sed -i "s|http://download.opensuse.org/|https://downloadcontent.opensuse.org/|" /etc/zypp/repos.d/*.repo
-      zypper -q -n --gpg-auto-import-keys refresh --force >/dev/null && return 0
-      [ "$try" = 5 ] || sleep 30
-    done
-    return 1
-  }
-  refreshed || fail "zypper could not refresh its repositories in 5 tries"
-  install findutils diffutils desktop-file-utils which apparmor-parser apparmor-abstractions >/dev/null 2>&1
-else
-  family=dnf
-  echo "retries=5" >> /etc/dnf/dnf.conf
-  install() { dnf install -y -q "$@"; }
-  remove() { dnf remove -y -q "$@"; }
-  install findutils diffutils desktop-file-utils which >/dev/null 2>&1
-fi
-snapshot() {
-  find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /run -o -path /tmp -o -path /var/tmp -o -path /var/log \
-    -o -path /var/cache -o -path /var/lib/rpm -o -path /usr/lib/sysimage/rpm -o -path /var/lib/dnf -o -path /usr/lib/sysimage/libdnf5 \
-    -o -path /var/lib/zypp -o -path /etc/zypp -o -path /root -o -name mimeinfo.cache -o -name icon-theme.cache \) -prune \
-    -o -print | sort
-}
-mapfile -t needs < <({ rpm -qp --requires /pkg/new.rpm; rpm -qp --recommends /pkg/new.rpm; } 2>/dev/null | grep -v "^rpmlib(" | sort -u)
-if [ "$family" = zypper ]; then
-  for i in "${!needs[@]}"; do
-    [[ ${needs[$i]} =~ ^\(([^\ ]+)\ or\  ]] && needs[$i]=${BASH_REMATCH[1]}
+pull "$signer" || { echo "FAIL could not pull $signer to sign the builds"; exit 1; }
+echo "== signing both builds and building the test repositories in $signer"
+"$engine" run --rm -v "$rpm_file:/pkg/new.rpm:ro" -v "$older:/pkg/older.rpm:ro" -v "$here:/scripts:ro" -v "$work:/work" "$signer" bash -c '
+  set -euo pipefail
+  for try in 1 2 3; do
+    { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends rpm createrepo-c gnupg python3; } >/tmp/apt.log 2>&1 && break
+    [ "$try" = 3 ] && { tail -30 /tmp/apt.log; exit 1; }
+    sleep 10
   done
-fi
-install "${needs[@]}" >/tmp/deps.log 2>&1 || { cat /tmp/deps.log; fail "the dependencies do not resolve on $family"; }
-echo "ok   dependencies resolve ($family)"
-snapshot >/tmp/before
-install /pkg/older.rpm >/tmp/older.log 2>&1 || { cat /tmp/older.log; fail "the older build does not install"; }
-older=$(rpm -q --qf "%{VERSION}" ardia)
-[ "$GENERATED_OLDER" = 0 ] || test -f /usr/lib/ardia/older-build-only || fail "the older build lacks its own file"
-install /pkg/new.rpm >/tmp/install.log 2>&1 || { cat /tmp/install.log; fail "the upgrade from $older does not install"; }
-expected=$(rpm -qp --qf "%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}" /pkg/new.rpm 2>/dev/null)
-[ "$(rpm -q ardia)" = "$expected" ] || fail "rpm -q ardia says $(rpm -q ardia | tr "\n" " "), not $expected"
-[ "$GENERATED_OLDER" = 0 ] || test ! -e /usr/lib/ardia/older-build-only || fail "the upgrade left the older build'"'"'s own file"
-echo "ok   $older upgrades to $expected"
-rpm --verify ardia >/tmp/verify.log 2>&1 || { cat /tmp/verify.log; fail "rpm --verify ardia"; }
-echo "ok   rpm --verify"
-test -f /usr/lib/ardia/libardia_app.so || fail "no libardia_app.so"
-test ! -e /usr/lib/ardia/ardia-ui || fail "retired ardia-ui folder is present"
-check_bins=(/usr/lib/ardia/chrome /usr/lib/ardia/chrome_crashpad_handler /usr/lib/ardia/libardia_app.so)
-if [ -x /usr/lib/ardia/ardia-plugin-host ]; then check_bins+=(/usr/lib/ardia/ardia-plugin-host); fi
-linked=$(LD_LIBRARY_PATH=/usr/lib/ardia ldd "${check_bins[@]}" 2>&1) || fail "ldd could not inspect ${check_bins[*]}: $linked"
-missing=$(grep "not found" <<<"$linked" || true)
-[ -z "$missing" ] || fail "unresolved libraries: $missing"
-echo "ok   libraries resolve"
-[ "$(stat -c "%a %U" /usr/lib/ardia/chrome-sandbox)" = "4755 root" ] || fail "chrome-sandbox is not setuid root"
-echo "ok   chrome-sandbox is setuid root"
-version=$(/usr/bin/ardia --version) || fail "ardia --version exited $?"
-echo "ok   $version"
-for class in ardia-little ardia-settings ardia-import; do
-  grep -q "^StartupWMClass=$class$" "/usr/share/applications/$class.desktop" || fail "no $class.desktop for the $class windows"
-  grep -q "^NoDisplay=true$" "/usr/share/applications/$class.desktop" || fail "$class.desktop is not hidden"
-  grep -q "^Icon=ardia$" "/usr/share/applications/$class.desktop" || fail "$class.desktop has no ardia icon"
-done
-for entry in /usr/share/applications/ardia*.desktop; do
-  desktop-file-validate "$entry" || fail "$entry does not validate"
-  grep -q "^Exec=/usr/bin/ardia\( \|$\)" "$entry" || fail "$entry does not run /usr/bin/ardia"
-done
-test -f /usr/share/icons/hicolor/256x256/apps/ardia.png || fail "no icon"
-grep -q dev.ardia.linux.reauthenticate /usr/share/polkit-1/actions/dev.ardia.linux.policy || fail "no polkit policy"
-! grep -q dev.ardia.linux.update /usr/share/polkit-1/actions/dev.ardia.linux.policy || fail "the polkit policy offers the self-update action"
-echo "ok   desktop entries, icon and polkit policy without the update action"
-command -v curl >/dev/null || fail "no curl, which the bundled CLI installer needs"
-kind=$(/usr/lib/ardia/ardia-update kind) || fail "ardia-update kind exited $?"
-[ "$kind" = managed ] || fail "ardia-update kind says $kind, not managed"
-echo "ok   updates are left to $family (ardia-update kind: managed)"
-if [ -e /etc/apparmor.d/abi/4.0 ]; then
-  grep -q "profile ardia /usr/lib/ardia/chrome " /etc/apparmor.d/ardia || fail "no AppArmor profile for /usr/lib/ardia/chrome"
-  echo "ok   AppArmor profile installed"
-else
-  test ! -e /etc/apparmor.d/ardia || fail "an AppArmor profile without the 4.0 ABI"
-  echo "ok   no AppArmor profile without the 4.0 ABI"
-fi
-remove ardia >/tmp/remove.log 2>&1 || { cat /tmp/remove.log; fail "removing ardia"; }
-snapshot >/tmp/after
-diff -u /tmp/before /tmp/after || fail "removing ardia changed the files above"
-echo "ok   removal leaves nothing behind"
-'
+  /scripts/rpm/test-repo-build.sh /pkg/new.rpm /pkg/older.rpm /work/served
+  chmod -R a+rX /work/served
+' || { echo "FAIL could not sign the builds or build the test repositories"; exit 1; }
+served=$work/served
+new_version=$(cat "$served/good/latest")
+signed_new="$served/good/v$new_version/Ardia-$new_version-linux-x64.rpm"
+signed_older=$(find "$served/older" -name 'Ardia-*-linux-x64.rpm' | head -1)
 
-status=0
-for image in "${images[@]}"; do
-  echo "== $image"
+mkdir -m 0755 "$work/tls"
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$work/tls/ca.key" -out "$work/tls/ca.pem" -days 2 -subj '/CN=Ardia rpm test CA' \
+  -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign' >/dev/null 2>&1
+openssl req -newkey rsa:2048 -nodes -keyout "$work/tls/server.key" -out "$work/tls/server.csr" -subj '/CN=ardia.dev' >/dev/null 2>&1
+printf '%s\n' 'subjectAltName=DNS:ardia.dev,DNS:github.com,DNS:release-assets.githubusercontent.com,DNS:control.test' \
+  'basicConstraints=CA:FALSE' 'extendedKeyUsage=serverAuth' > "$work/tls/server.ext"
+openssl x509 -req -in "$work/tls/server.csr" -CA "$work/tls/ca.pem" -CAkey "$work/tls/ca.key" -CAcreateserial \
+  -out "$work/tls/server.pem" -days 2 -extfile "$work/tls/server.ext" >/dev/null 2>&1 || { echo "FAIL openssl could not make the test certificate"; exit 1; }
+chmod 0644 "$work/tls/"*
+pull "$server_image" || { echo "FAIL could not pull $server_image for the test repository"; exit 1; }
+
+check() {
+  local index=$1 image=$2 network="$tag-$1"
   if ! pull "$image"; then
     echo "FAIL $image: could not pull it"
-    status=1
-    continue
+    return 1
   fi
-  if ! "$engine" run --rm -e GENERATED_OLDER="$generated_older" -v "$rpm_file:/pkg/new.rpm:ro" -v "$older:/pkg/older.rpm:ro" "$image" bash -c "$check"; then
+  "$engine" network create "$network" >/dev/null || { echo "FAIL $image: could not make a container network"; return 1; }
+  "$engine" run -d --name "$tag-server-$index" --network "$network" --network-alias ardia.dev --network-alias github.com \
+    --network-alias release-assets.githubusercontent.com --network-alias control.test \
+    -v "$served:/srv:ro" -v "$work/tls:/tls:ro" -v "$here/rpm/test-repo-server.py:/server.py:ro" \
+    "$server_image" python3 -I /server.py --root /srv --cert /tls/server.pem --key /tls/server.key >/dev/null \
+    || { echo "FAIL $image: could not start the test repository"; return 1; }
+  local status=0
+  "$engine" run --rm --name "$tag-check-$index" --network "$network" -e GENERATED_OLDER="$generated_older" \
+    -v "$signed_new:/pkg/new.rpm:ro" -v "$signed_older:/pkg/older.rpm:ro" -v "$served/ardia.asc:/keys/ardia.asc:ro" \
+    -v "$served/keys/foreign.asc:/keys/foreign.asc:ro" -v "$here/rpm/ardia.repo:/expected/ardia.repo:ro" \
+    -v "$here/rpm/ardia-zypper.repo:/expected/ardia-zypper.repo:ro" \
+    -v "$work/tls/ca.pem:/tls/ca.pem:ro" -v "$here/rpm/install-check.sh:/install-check.sh:ro" \
+    "$image" bash /install-check.sh || status=$?
+  if [ "$status" != 0 ]; then
+    echo "-- test repository log"
+    "$engine" logs "$tag-server-$index" 2>&1 | tail -40
     echo "FAIL $image"
-    status=1
   fi
+  "$engine" rm -f "$tag-server-$index" >/dev/null 2>&1 || true
+  "$engine" network rm "$network" >/dev/null 2>&1 || true
+  return "$status"
+}
+
+pids=()
+for index in "${!images[@]}"; do
+  check "$index" "${images[$index]}" >"$work/check-$index.log" 2>&1 &
+  pids+=($!)
+done
+status=0
+for index in "${!images[@]}"; do
+  wait "${pids[$index]}" || status=1
+  echo "== ${images[$index]}"
+  cat "$work/check-$index.log"
 done
 exit $status
