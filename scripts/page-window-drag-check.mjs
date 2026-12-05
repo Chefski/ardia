@@ -111,7 +111,6 @@ const run = async (zoom) => {
   writeGpuiAccess(data);
   const base = `http://127.0.0.1:${pagePort}/`;
   const session = gpuiSeedSession(`${base}youtube`, { warnBeforeQuitting: false });
-  session.tabs[0].zoom = zoom;
   let inst = null;
   let control = null;
   const rows = [];
@@ -122,6 +121,8 @@ const run = async (zoom) => {
       env: { ARDIA_TEST_INPUT: "1" },
     });
     control = await GpuiControl.open(data, { timeoutMs: 60000 });
+    const zoomed = await control.call("sites.setZoom", { host: "127.0.0.1", zoom }, 15000);
+    if (zoomed.error) throw new Error(`sites.setZoom: ${JSON.stringify(zoomed.error)}`);
     let target = null;
     for (const end = Date.now() + 30000; !target && Date.now() < end; await sleep(200)) {
       target = (await inst.targets()).find((t) => t.type === "page" && t.url.startsWith(base));
