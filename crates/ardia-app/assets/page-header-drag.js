@@ -12,7 +12,7 @@
     if (ancestor.matches(interactive) || ancestor.isContentEditable) return null;
     const roles = (ancestor.getAttribute("role") || "").toLowerCase().split(/\s+/);
     if (roles.some((role) => widgetRoles.has(role))) return null;
-    const ownGesture = ancestor !== document.body && ancestor !== document.documentElement && !["auto", "manipulation"].includes(getComputedStyle(ancestor).touchAction);
+    const ownGesture = (ancestor === element || (ancestor !== document.body && ancestor !== document.documentElement)) && !["auto", "manipulation"].includes(getComputedStyle(ancestor).touchAction);
     if (ownGesture) return null;
   }
   const style = getComputedStyle(element);

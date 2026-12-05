@@ -84,6 +84,10 @@ const PAGES = {
     "body{padding-top:80px}",
     "",
     ""),
+  bodyclick: `<!doctype html><meta charset=utf-8><title>bodyclick</title><style>body{margin:0;padding-top:80px}</style><main style="height:2000px"></main>
+<script>${delegate("window")}${delegate("document")}for (const type of ["click", "mouseup", "pointerup"]) document.body.addEventListener(type, () => {});</script>`,
+  touchroot: `<!doctype html><meta charset=utf-8><title>touchroot</title><style>html,body{touch-action:none}body{margin:0;padding-top:80px}</style><main style="height:2000px"></main>
+<script>${delegate("window")}${delegate("document")}</script>`,
   roottop: page("roottop",
     "body{margin-top:80px}",
     "",
@@ -111,12 +115,18 @@ const CASES = [
   ["sveltekit", "#svgap", true, "blank header under SvelteKit's display:contents mount with delegated listeners"],
   ["rootlisteners", "html", false, "blank page top whose html has its own pointerdown"],
   ["bodytop", "body", false, "blank page top on a body with its own listeners"],
+  ["bodyclick", "body", true, "blank page top on a body with only click and release listeners (a boxed layout's gutter)"],
+  ["touchroot", "body", false, "blank page top on a body with touch-action:none"],
   ["roottop", "html", true, "blank page top on html, listeners only on body, document and window"],
 ];
 
 const serve = () => new Promise((resolve, reject) => {
   const server = createServer((req, res) => {
-    const html = PAGES[new URL(req.url, "http://127.0.0.1").pathname.slice(1)];
+    let name = "";
+    try {
+      name = new URL(req.url, "http://127.0.0.1").pathname.slice(1);
+    } catch {}
+    const html = Object.hasOwn(PAGES, name) ? PAGES[name] : null;
     res.writeHead(html ? 200 : 404, { "content-type": "text/html", "cache-control": "no-store" });
     res.end(html ?? "");
   });

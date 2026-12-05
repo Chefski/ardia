@@ -41,13 +41,15 @@ diff --git a/third_party/blink/renderer/core/exported/web_node.cc b/third_party/
 
  namespace blink {
 
-@@ -103,6 +110,91 @@
+@@ -103,6 +110,99 @@
 
  }  // namespace
 
 +namespace {
 +
-+bool HasPageDragListener(EventTarget& target, int app_script_id) {
++bool HasPageDragListener(EventTarget& target,
++                         int app_script_id,
++                         bool releases_count) {
 +  const AtomicString* types[] = {
 +      &event_type_names::kClick,       &event_type_names::kDragstart,
 +      &event_type_names::kMousedown,   &event_type_names::kMousemove,
@@ -56,6 +58,11 @@ diff --git a/third_party/blink/renderer/core/exported/web_node.cc b/third_party/
 +      &event_type_names::kPointerup,
 +  };
 +  for (const AtomicString* type : types) {
++    if (!releases_count && (*type == event_type_names::kClick ||
++                            *type == event_type_names::kMouseup ||
++                            *type == event_type_names::kPointerup)) {
++      continue;
++    }
 +    auto* listeners = target.GetEventListeners(*type);
 +    if (!listeners) {
 +      continue;
@@ -120,7 +127,8 @@ diff --git a/third_party/blink/renderer/core/exported/web_node.cc b/third_party/
 +    if (element->GetShadowRoot()) {
 +      return false;
 +    }
-+    if (!HasPageDragListener(*element, app_script_id)) {
++    const bool root_hit = ancestor == node && IsDocumentRoot(*element);
++    if (!HasPageDragListener(*element, app_script_id, !root_hit)) {
 +      continue;
 +    }
 +    if (ancestor == node || !DelegatesForWholePage(*element)) {
