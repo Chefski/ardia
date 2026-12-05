@@ -1,3 +1,5 @@
+a
+b
 diff --git a/third_party/blink/renderer/core/exported/web_node.cc b/third_party/blink/renderer/core/exported/web_node.cc
 --- a/third_party/blink/renderer/core/exported/web_node.cc
 +++ b/third_party/blink/renderer/core/exported/web_node.cc
@@ -18,7 +20,7 @@ diff --git a/third_party/blink/renderer/core/exported/web_node.cc b/third_party/
  #include "third_party/blink/renderer/bindings/core/v8/v8_node.h"
  #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
  #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
-@@ -54,13 +57,17 @@
+@@ -54,6 +57,7 @@
  #include "third_party/blink/renderer/core/dom/node_list.h"
  #include "third_party/blink/renderer/core/dom/static_node_list.h"
  #include "third_party/blink/renderer/core/dom/tag_collection.h"
@@ -26,8 +28,7 @@ diff --git a/third_party/blink/renderer/core/exported/web_node.cc b/third_party/
  #include "third_party/blink/renderer/core/editing/editing_utilities.h"
  #include "third_party/blink/renderer/core/editing/serializers/serialization.h"
  #include "third_party/blink/renderer/core/execution_context/execution_context.h"
- #include "third_party/blink/renderer/core/exported/web_plugin_container_impl.h"
-+#include "third_party/blink/renderer/core/geometry/dom_rect.h"
+@@ -61,11 +65,14 @@
  #include "third_party/blink/renderer/core/html/html_collection.h"
  #include "third_party/blink/renderer/core/html/html_element.h"
  #include "third_party/blink/renderer/core/layout/layout_box.h"
@@ -36,7 +37,13 @@ diff --git a/third_party/blink/renderer/core/exported/web_node.cc b/third_party/
  #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
  #include "third_party/blink/renderer/platform/bindings/exception_state.h"
  #include "third_party/blink/renderer/platform/bindings/script_regexp.h"
-@@ -103,6 +110,80 @@
+ #include "third_party/blink/renderer/platform/heap/persistent.h"
+ #include "third_party/blink/renderer/platform/wtf/wtf.h"
++#include "ui/gfx/geometry/rect_f.h"
+
+ namespace blink {
+
+@@ -103,6 +110,89 @@
 
  }  // namespace
 
@@ -72,14 +79,18 @@ diff --git a/third_party/blink/renderer/core/exported/web_node.cc b/third_party/
 +  return false;
 +}
 +
++bool IsDocumentRoot(const Element& element) {
++  const Document& document = element.GetDocument();
++  return &element == document.documentElement() || &element == document.body();
++}
++
 +bool DelegatesForWholePage(Element& element) {
-+  Document& document = element.GetDocument();
-+  if (&element == document.documentElement() || &element == document.body()) {
++  if (IsDocumentRoot(element) || !element.GetLayoutObject()) {
 +    return true;
 +  }
-+  const int page_width = document.documentElement()->clientWidth();
-+  const DOMRect* box = element.GetBoundingClientRect();
-+  return page_width > 0 && box->left() <= 0 && box->right() >= page_width;
++  const float page_width = element.GetDocument().documentElement()->clientWidth();
++  const gfx::RectF box = element.GetBoundingClientRectNoLifecycleUpdate();
++  return page_width > 0 && box.x() < 1 && box.right() > page_width - 1;
 +}
 +
 +}
@@ -105,9 +116,14 @@ diff --git a/third_party/blink/renderer/core/exported/web_node.cc b/third_party/
 +    if (!element) {
 +      continue;
 +    }
-+    if (element->GetShadowRoot() ||
-+        (HasPageDragListener(*element, app_script_id) &&
-+         !DelegatesForWholePage(*element))) {
++    if (element->GetShadowRoot()) {
++      return false;
++    }
++    if (!HasPageDragListener(*element, app_script_id)) {
++      continue;
++    }
++    if (ancestor == node ? !IsDocumentRoot(*element)
++                         : !DelegatesForWholePage(*element)) {
 +      return false;
 +    }
 +  }

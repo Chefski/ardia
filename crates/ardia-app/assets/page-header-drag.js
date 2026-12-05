@@ -7,11 +7,13 @@
   const layoutElements = new Set(["HTML", "BODY", "DIV", "HEADER", "NAV", "MAIN", "SECTION", "ARTICLE", "ASIDE", "FOOTER"]);
   if (!element || !layoutElements.has(element.tagName) || document.pointerLockElement) return null;
   const interactive = "a, area, button, input, textarea, select, label, summary, details, dialog, [popover], audio, video, canvas, svg, iframe, object, embed, [tabindex], [draggable], [contenteditable], [aria-controls], [aria-haspopup]";
-  const widgetRoles = new Set(["alertdialog", "application", "button", "checkbox", "combobox", "dialog", "grid", "gridcell", "link", "listbox", "menu", "menubar", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "radio", "radiogroup", "scrollbar", "searchbox", "separator", "slider", "spinbutton", "switch", "tab", "tablist", "textbox", "tree", "treegrid", "treeitem"]);
+  const widgetRoles = new Set(["alertdialog", "application", "button", "checkbox", "columnheader", "combobox", "dialog", "grid", "gridcell", "link", "listbox", "menu", "menubar", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "radio", "radiogroup", "rowheader", "scrollbar", "searchbox", "separator", "slider", "spinbutton", "switch", "tab", "tablist", "textbox", "tree", "treegrid", "treeitem"]);
   for (let ancestor = element; ancestor; ancestor = ancestor.parentElement) {
     if (ancestor.matches(interactive) || ancestor.isContentEditable) return null;
     const roles = (ancestor.getAttribute("role") || "").toLowerCase().split(/\s+/);
     if (roles.some((role) => widgetRoles.has(role))) return null;
+    const ownGesture = ancestor !== document.body && ancestor !== document.documentElement && !["auto", "manipulation"].includes(getComputedStyle(ancestor).touchAction);
+    if (ownGesture) return null;
   }
   const style = getComputedStyle(element);
   if (style.cursor !== "auto" && style.cursor !== "default") return null;
