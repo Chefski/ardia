@@ -41,7 +41,7 @@ pub const TOOLS_PLATE: f32 = 32.0;
 pub const TOOLS_BUTTON: f32 = 30.0;
 pub const TOOLS_GLYPH: f32 = 15.0;
 pub const TOOLS_EDGE: f32 = sidebar::INSET + 1.0;
-pub const TOOLS_TOGGLE_X: f32 = 70.75 + 27.0;
+pub const TOOLS_TOGGLE_X: f32 = 70.75 + 32.0;
 pub const FULL_SCREEN_TOGGLE_X: f32 = 29.0;
 
 pub fn toggle_x(window_full_screen: bool) -> f32 {
@@ -690,7 +690,7 @@ mod tests {
 
     #[test]
     fn the_sidebar_toggle_moves_into_the_lights_gap_in_full_screen() {
-        assert_eq!(toggle_x(false), 97.75);
+        assert_eq!(toggle_x(false), 102.75);
         assert_eq!(toggle_x(true), 29.0);
         let (full, _) = nav_buttons_fitting(160.0, true, toggle_x(true));
         assert_eq!(full.len(), 3);
