@@ -52,7 +52,6 @@
 
 namespace blink {
 BLINK_EXPORT bool ArdiaAllowsPageWindowDrag(const WebNode& hit,
-                                            v8::Isolate* isolate,
                                             int app_script_id,
                                             double x,
                                             double y);
@@ -249,7 +248,7 @@ class ACPageObserver : public content::RenderFrameObserver,
     std::move(reply).Run(
         valid && alive &&
         blink::ArdiaAllowsPageWindowDrag(
-            blink::WebNode::FromV8Value(isolate, target), isolate, page_script_id_,
+            blink::WebNode::FromV8Value(isolate, target), page_script_id_,
             x.As<v8::Number>()->Value(), y.As<v8::Number>()->Value()));
   }
 

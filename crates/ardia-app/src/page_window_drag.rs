@@ -13,7 +13,6 @@ mod mac {
 
     use ardia_engine::EngineTabId;
     use ardia_state::TabId;
-    use ardia_state::model::EffectiveLayout;
     use block2::RcBlock;
     use objc2::rc::{Retained, Weak as ObjcWeak};
     use objc2::runtime::{AnyObject, Bool};
@@ -201,7 +200,6 @@ mod mac {
         (active
             && web
             && !crate::webkit::page::has(&tab)
-            && state.effective_layout(window) == EffectiveLayout::ArcSidebar
             && state.page_frame_inset_in(window, false) == 0.0)
             .then(|| PageHit {
                 tab,
