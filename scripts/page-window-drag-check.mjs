@@ -13,12 +13,13 @@ const usage = `Checks which presses at the top of a page the window drag would t
 
 It opens a hidden instance with ARDIA_TEST_INPUT=1 on local pages built like real sites: YouTube's app root and
 role=banner masthead with delegated click and mouse listeners on the root, body, document and window, GitHub's
-header rendered into a short full-width React root, and controls a press must keep (a button, a link, text, a
-role=slider, a full-width scrubber with its own pointerdown, a touch-action:none track, a narrow wrapper with a
-mousedown listener, a display:contents wrapper with one, a page top whose html or body has its own listener).
-For each case it asks test.pageWindowDrag, which runs the same page script and Blink listener check a real press
-runs, at 100 % and 110 % page zoom. The window, band and layout checks around it need a real mouse in an active
-window and aren't covered. Prints one JSON line per case.
+header rendered into a short full-width React root, SvelteKit's display:contents mount, and controls a press must
+keep (a button, a link, text, a role=slider, a full-width scrubber with its own pointerdown, a touch-action:none
+track, a narrow wrapper with a mousedown listener, a display:contents wrapper with one, a page top whose html or
+body has its own listener). For each case it asks test.pageWindowDrag, which runs the same page script and Blink
+listener check a real press runs, at page zooms from 75 % to 150 %. It fails unless each zoom took effect and one
+of them made the page's clientWidth round above its true width. The window, band and layout checks around it need
+a real mouse in an active window and aren't covered. Prints one JSON line per case.
 Exits 0 when every case answers as expected, 1 when any doesn't, and 2 on a usage error. macOS only.`;
 
 const parsed = (() => {
@@ -71,6 +72,10 @@ const PAGES = {
     "header{display:flex;align-items:center;gap:20px;height:54px;padding:0 16px}#track{width:120px;height:24px;background:#8c8;touch-action:none}#slider{width:120px;height:24px;background:#88f}#narrow{width:120px;height:30px;display:flex}#narrow>div,#contents>div{flex:1;background:#fc8}#contents{display:contents}#contents>div{width:120px;height:30px}",
     `<div id=root><header><button id=btn>Button</button><a id=link href="#x">Link</a><div id=text>Header text</div><div id=slider role=slider></div><div id=track></div><div id=narrow><div id=narrowchild></div></div><div id=contents><div id=contentschild></div></div><div id=open style="flex:1;align-self:stretch"></div></header></div>`,
     `${delegate("document.getElementById('root')")}document.getElementById("narrow").addEventListener("mousedown", () => {});document.getElementById("contents").addEventListener("mousedown", () => {});`),
+  sveltekit: page("sveltekit",
+    "header{display:flex;align-items:center;gap:16px;height:54px;padding:0 16px;background:#fde}#svgap{flex:1;align-self:stretch}",
+    `<div id=mount style="display: contents"><header><a id=svhome href="#home">Home</a><div id=svgap></div></header></div>`,
+    delegate("document.getElementById('mount')")),
   rootlisteners: page("rootlisteners",
     "body{margin-top:80px}",
     "",
@@ -103,6 +108,7 @@ const CASES = [
   ["controls", "#narrowchild", false, "blank child of a narrow wrapper with mousedown"],
   ["controls", "#contentschild", false, "blank child of a display:contents wrapper with mousedown"],
   ["scrubber", "#scrubber", false, "full-width scrubber with its own pointerdown"],
+  ["sveltekit", "#svgap", true, "blank header under SvelteKit's display:contents mount with delegated listeners"],
   ["rootlisteners", "html", false, "blank page top whose html has its own pointerdown"],
   ["bodytop", "body", false, "blank page top on a body with its own listeners"],
   ["roottop", "html", true, "blank page top on html, listeners only on body, document and window"],
@@ -110,7 +116,7 @@ const CASES = [
 
 const serve = () => new Promise((resolve, reject) => {
   const server = createServer((req, res) => {
-    const html = PAGES[req.url.slice(1)];
+    const html = PAGES[new URL(req.url, "http://127.0.0.1").pathname.slice(1)];
     res.writeHead(html ? 200 : 404, { "content-type": "text/html", "cache-control": "no-store" });
     res.end(html ?? "");
   });
@@ -121,7 +127,8 @@ const serve = () => new Promise((resolve, reject) => {
   });
 });
 
-const run = async (zoom) => {
+const ZOOMS = [1, 1.1, 1.25, 0.9, 1.5, 0.75];
+const run = async () => {
   const data = mkdtempSync(join(homedir(), ".pwd-"));
   chmodSync(data, 0o700);
   writeGpuiAccess(data);
@@ -129,7 +136,9 @@ const run = async (zoom) => {
   const session = gpuiSeedSession(`${base}youtube`, { warnBeforeQuitting: false });
   let inst = null;
   let control = null;
+  let view = null;
   const rows = [];
+  let rounded = false;
   try {
     inst = await launch(app, {
       data, port: cdpPort, js: "none", ready: false, onboarded: true, session,
@@ -137,8 +146,6 @@ const run = async (zoom) => {
       env: { ARDIA_TEST_INPUT: "1" },
     });
     control = await GpuiControl.open(data, { timeoutMs: 60000 });
-    const zoomed = await control.call("sites.setZoom", { host: "127.0.0.1", zoom }, 15000);
-    if (zoomed.error) throw new Error(`sites.setZoom: ${JSON.stringify(zoomed.error)}`);
     let target = null;
     for (const end = Date.now() + 30000; !target && Date.now() < end; await sleep(200)) {
       target = (await inst.targets()).find((t) => t.type === "page" && t.url.startsWith(base));
@@ -147,31 +154,43 @@ const run = async (zoom) => {
     const tabs = await control.call("tabs.list", {}, 15000);
     const tab = (tabs.result?.tabs ?? tabs.result ?? [])[0]?.id;
     if (!tab) throw new Error("no tab id from tabs.list");
-    const view = await devtools(target);
-    for (const name of Object.keys(PAGES)) {
-      const url = `${base}${name}`;
-      await view.send("Page.navigate", { url });
-      let ready = false;
-      for (const end = Date.now() + 15000; !ready && Date.now() < end; await sleep(150)) {
-        ready = await view.eval(`location.href === ${JSON.stringify(url)} && document.readyState === "complete"`).catch(() => false);
-      }
-      if (!ready) throw new Error(`${url} did not load`);
-      await sleep(300);
-      for (const [where, selector, expected, label] of CASES.filter(([pageName]) => pageName === name)) {
-        const point = await view.eval(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: (r.left + r.width / 2) / innerWidth, y: (r.top + Math.min(r.height / 2, 20)) / innerHeight }; })()`);
-        const reply = await control.call("test.pageWindowDrag", { tab, x: point.x, y: point.y }, 15000);
-        const eligible = reply.result?.eligible;
-        const scale = await view.eval("devicePixelRatio");
-        const row = { zoom, scale, page: where, case: label, expected, eligible: eligible ?? null, ok: eligible === expected, ...(reply.error ? { error: reply.error } : {}) };
-        rows.push(row);
-        console.log(JSON.stringify(row));
+    view = await devtools(target);
+    let plainScale = null;
+    for (const zoom of ZOOMS) {
+      const zoomed = await control.call("sites.setZoom", { host: "127.0.0.1", zoom }, 15000);
+      if (zoomed.error) throw new Error(`sites.setZoom: ${JSON.stringify(zoomed.error)}`);
+      for (const name of Object.keys(PAGES)) {
+        const url = `${base}${name}?zoom=${zoom}`;
+        await view.send("Page.navigate", { url });
+        let ready = false;
+        for (const end = Date.now() + 15000; !ready && Date.now() < end; await sleep(150)) {
+          ready = await view.eval(`location.href === ${JSON.stringify(url)} && document.readyState === "complete"`).catch(() => false);
+        }
+        if (!ready) throw new Error(`${url} did not load`);
+        await sleep(300);
+        const { scale, roundsUp } = await view.eval("({ scale: devicePixelRatio, roundsUp: document.documentElement.clientWidth > document.body.getBoundingClientRect().right })");
+        if (zoom === 1) plainScale ??= scale;
+        const zoomApplied = zoom === 1 ? scale === plainScale : Math.abs(scale / plainScale - zoom) < 0.02;
+        rounded ||= roundsUp;
+        for (const [where, selector, expected, label] of CASES.filter(([pageName]) => pageName === name)) {
+          const point = await view.eval(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: (r.left + r.width / 2) / innerWidth, y: (r.top + Math.min(r.height / 2, 20)) / innerHeight }; })()`);
+          const reply = await control.call("test.pageWindowDrag", { tab, x: point.x, y: point.y }, 15000);
+          const eligible = reply.result?.eligible;
+          const row = { zoom, scale, zoomApplied, roundsUp, page: where, case: label, expected, eligible: eligible ?? null, ok: zoomApplied && eligible === expected, ...(reply.error ? { error: reply.error } : {}) };
+          rows.push(row);
+          console.log(JSON.stringify(row));
+        }
       }
     }
-    view.close();
+    if (!rounded) {
+      rows.push({ ok: false, error: `no zoom of ${ZOOMS.join(", ")} made the page's clientWidth round above its width; add one that does` });
+      console.log(JSON.stringify(rows.at(-1)));
+    }
   } catch (error) {
-    rows.push({ zoom, ok: false, error: String(error?.message || error) });
+    rows.push({ ok: false, error: String(error?.message || error) });
     console.log(JSON.stringify(rows.at(-1)));
   } finally {
+    view?.close();
     control?.close();
     if (inst) await inst.quit().catch(() => inst.kill());
     rmSync(data, { recursive: true, force: true });
@@ -180,9 +199,9 @@ const run = async (zoom) => {
 };
 
 const server = await serve();
-const rows = [];
+let rows = [];
 try {
-  for (const zoom of [1, 1.1]) rows.push(...(await run(zoom)));
+  rows = await run();
 } finally {
   server.close();
 }

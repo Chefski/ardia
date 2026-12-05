@@ -41,7 +41,7 @@ diff --git a/third_party/blink/renderer/core/exported/web_node.cc b/third_party/
 
  namespace blink {
 
-@@ -103,6 +110,89 @@
+@@ -103,6 +110,91 @@
 
  }  // namespace
 
@@ -83,7 +83,9 @@ diff --git a/third_party/blink/renderer/core/exported/web_node.cc b/third_party/
 +}
 +
 +bool DelegatesForWholePage(Element& ancestor) {
-+  if (IsDocumentRoot(ancestor)) {
++  if (IsDocumentRoot(ancestor) ||
++      (!ancestor.GetLayoutObject() &&
++       ancestor.parentElement() == ancestor.GetDocument().body())) {
 +    return true;
 +  }
 +  const float page_width =
