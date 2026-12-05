@@ -9,6 +9,10 @@ pub const STILL_TO_PORT: &[&str] = &[];
 
 pub const NEW_ON_MAC: &[(&str, &str)] = &[
     (
+        "test.pageWindowDrag",
+        "a test-only probe of the page-header window drag's renderer check, which the old app never had (#6830)",
+    ),
+    (
         "sync.addRemoteProfile",
         "added after the port: Settings' Add beside a profile from another device (#4577)",
     ),

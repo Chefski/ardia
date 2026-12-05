@@ -2662,13 +2662,14 @@
   {
    "id": "rust-socket-area:test",
    "source": "socket",
-   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages)",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages); test.pageWindowDrag answers only with ARDIA_TEST_INPUT=1 on macOS, takes x and y only as numbers from 0 to 1 and a tab the ardia command may use (table schema, tab_of), and returns only the renderer's boolean",
    "checks": [
     "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
     "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
-    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
+    "crates/ardia-app/src/control_ops/page_window_drag.rs#fn probe"
    ],
-   "count": 1
+   "count": 2
   },
   {
    "id": "rust-socket-area:windows",
