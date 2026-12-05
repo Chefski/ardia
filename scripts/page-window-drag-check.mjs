@@ -15,9 +15,10 @@ It opens a hidden instance with ARDIA_TEST_INPUT=1 on local pages built like rea
 role=banner masthead with delegated click and mouse listeners on the root, body, document and window, GitHub's
 header rendered into a short full-width React root, and controls a press must keep (a button, a link, text, a
 role=slider, a full-width scrubber with its own pointerdown, a touch-action:none track, a narrow wrapper with a
-mousedown listener, a display:contents wrapper with one). For each case it asks test.pageWindowDrag, which runs the
-same page script and Blink listener check a real press runs, at 100 % and 110 % page zoom. The window, band and
-layout checks around it need a real mouse in an active window and aren't covered. Prints one JSON line per case.
+mousedown listener, a display:contents wrapper with one, a page top whose html or body has its own listener).
+For each case it asks test.pageWindowDrag, which runs the same page script and Blink listener check a real press
+runs, at 100 % and 110 % page zoom. The window, band and layout checks around it need a real mouse in an active
+window and aren't covered. Prints one JSON line per case.
 Exits 0 when every case answers as expected, 1 when any doesn't, and 2 on a usage error. macOS only.`;
 
 const parsed = (() => {
@@ -68,8 +69,20 @@ const PAGES = {
     delegate("document.getElementById('partial')")),
   controls: page("controls",
     "header{display:flex;align-items:center;gap:20px;height:54px;padding:0 16px}#track{width:120px;height:24px;background:#8c8;touch-action:none}#slider{width:120px;height:24px;background:#88f}#narrow{width:120px;height:30px;display:flex}#narrow>div,#contents>div{flex:1;background:#fc8}#contents{display:contents}#contents>div{width:120px;height:30px}",
-    `<div id=root><header><button id=btn>Button</button><a id=link href="#x">Link</a><span id=text>Header text</span><div id=slider role=slider></div><div id=track></div><div id=narrow><div id=narrowchild></div></div><div id=contents><div id=contentschild></div></div><div id=open style="flex:1;align-self:stretch"></div></header></div>`,
+    `<div id=root><header><button id=btn>Button</button><a id=link href="#x">Link</a><div id=text>Header text</div><div id=slider role=slider></div><div id=track></div><div id=narrow><div id=narrowchild></div></div><div id=contents><div id=contentschild></div></div><div id=open style="flex:1;align-self:stretch"></div></header></div>`,
     `${delegate("document.getElementById('root')")}document.getElementById("narrow").addEventListener("mousedown", () => {});document.getElementById("contents").addEventListener("mousedown", () => {});`),
+  rootlisteners: page("rootlisteners",
+    "body{margin-top:80px}",
+    "",
+    `document.documentElement.addEventListener("pointerdown", () => {});`),
+  bodytop: page("bodytop",
+    "body{padding-top:80px}",
+    "",
+    ""),
+  roottop: page("roottop",
+    "body{margin-top:80px}",
+    "",
+    ""),
   scrubber: page("scrubber",
     "#scrubber{height:40px;background:#fcc;user-select:none}",
     `<div id=scrubber></div>`,
@@ -90,6 +103,9 @@ const CASES = [
   ["controls", "#narrowchild", false, "blank child of a narrow wrapper with mousedown"],
   ["controls", "#contentschild", false, "blank child of a display:contents wrapper with mousedown"],
   ["scrubber", "#scrubber", false, "full-width scrubber with its own pointerdown"],
+  ["rootlisteners", "html", false, "blank page top whose html has its own pointerdown"],
+  ["bodytop", "body", false, "blank page top on a body with its own listeners"],
+  ["roottop", "html", true, "blank page top on html, listeners only on body, document and window"],
 ];
 
 const serve = () => new Promise((resolve, reject) => {

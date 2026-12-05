@@ -41,7 +41,7 @@ diff --git a/third_party/blink/renderer/core/exported/web_node.cc b/third_party/
 
  namespace blink {
 
-@@ -103,6 +110,90 @@
+@@ -103,6 +110,89 @@
 
  }  // namespace
 
@@ -121,8 +121,7 @@ diff --git a/third_party/blink/renderer/core/exported/web_node.cc b/third_party/
 +    if (!HasPageDragListener(*element, app_script_id)) {
 +      continue;
 +    }
-+    if (ancestor == node ? !IsDocumentRoot(*element)
-+                         : !DelegatesForWholePage(*element)) {
++    if (ancestor == node || !DelegatesForWholePage(*element)) {
 +      return false;
 +    }
 +  }
