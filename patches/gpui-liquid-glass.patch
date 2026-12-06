@@ -11989,7 +11989,7 @@ index 4c810f86b3248f44b937ec6f63b828f24a39d139..5c68c5b20d588f764892cca4531f3317
                              model.pinned[index] = true;
                          }
 diff --git a/third_party/gpui/gpui/src/scene.rs b/third_party/gpui/gpui/src/scene.rs
-index cccc92489295ac175a66fe1c70d728a43e973f49..d6a4cf822c4948baa5bd6d393fc5b115e42e8c95 100644
+index cccc92489295ac175a66fe1c70d728a43e973f49..865f9c81fe727cdb84f41aef3e7073e549e0357e 100644
 --- a/third_party/gpui/gpui/src/scene.rs
 +++ b/third_party/gpui/gpui/src/scene.rs
 @@ -6,14 +6,25 @@ use serde::{Deserialize, Serialize};
@@ -12368,7 +12368,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..d6a4cf822c4948baa5bd6d393fc5b115
 +        if !self.open_groups.is_empty() {
 +            let visible = region.visible_bounds();
 +            let frost = group_frost.as_ref().or(fallback.as_ref());
-+            let beneath = if self.backs_glass_in_open_group(visible) {
++            let beneath = if self.backs_glass_in_open_group(&region) {
 +                None
 +            } else {
 +                self.frost_over_group_paint(&underlay::GlassShape::of(&region), frost)
@@ -13599,10 +13599,10 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..d6a4cf822c4948baa5bd6d393fc5b115
  }
 diff --git a/third_party/gpui/gpui/src/scene/group.rs b/third_party/gpui/gpui/src/scene/group.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..20ed597bd81c37556045d7e0253ec52f2b752eaf
+index 0000000000000000000000000000000000000000..453fa0c45709fb3ff4555c59c39adbdd8dac7c65
 --- /dev/null
 +++ b/third_party/gpui/gpui/src/scene/group.rs
-@@ -0,0 +1,2354 @@
+@@ -0,0 +1,2480 @@
 +use std::{cell::RefCell, mem, rc::Rc};
 +
 +use super::underlay::{GlassShape, fold_underlay};
@@ -13735,6 +13735,15 @@ index 0000000000000000000000000000000000000000..20ed597bd81c37556045d7e0253ec52f
 +            return;
 +        };
 +        self.paint_operations.push(PaintOperation::EndGroup);
++        let backings = if self.open_groups.is_empty() && alpha > 0. {
++            scene
++                .liquid_glass_regions
++                .iter()
++                .filter_map(|region| scene.lifted_backing_of(region))
++                .collect::<Vec<_>>()
++        } else {
++            Vec::new()
++        };
 +        let mut natives = mem::take(&mut scene.liquid_glass_regions)
 +            .into_iter()
 +            .map(GroupNative::Glass)
@@ -13762,22 +13771,16 @@ index 0000000000000000000000000000000000000000..20ed597bd81c37556045d7e0253ec52f
 +        let Some(bounds) = bounds else {
 +            return;
 +        };
-+        let mut backings = Vec::new();
-+        let outermost = self.open_groups.is_empty();
 +        let natives = natives
 +            .into_iter()
 +            .map(|native| match native {
-+                GroupNative::Glass(region) if outermost && alpha > 0. => {
-+                    match scene.lifted_backing_of(&region) {
-+                        Some(backing) => {
-+                            backings.push(backing);
-+                            GroupNative::Glass(LiquidGlassRegion {
-+                                alpha: backed_alpha(region.alpha, alpha),
-+                                ..region
-+                            })
-+                        }
-+                        None => GroupNative::Glass(region).faded(alpha),
-+                    }
++                GroupNative::Glass(region)
++                    if backings.iter().any(|backing| backing.id == region.id) =>
++                {
++                    GroupNative::Glass(LiquidGlassRegion {
++                        alpha: backed_alpha(region.alpha, alpha),
++                        ..region
++                    })
 +                }
 +                native => native.faded(alpha),
 +            })
@@ -13861,7 +13864,7 @@ index 0000000000000000000000000000000000000000..20ed597bd81c37556045d7e0253ec52f
 +        if self.lifted_glass.contains(&region.id) {
 +            return None;
 +        }
-+        let (color, under) = self.uniform_paint_beneath(region.order, region.visible_bounds())?;
++        let (color, under) = self.uniform_paint_beneath(region.order, region)?;
 +        Some(LiftedGlassBacking {
 +            id: region.id,
 +            color,
@@ -13885,13 +13888,14 @@ index 0000000000000000000000000000000000000000..20ed597bd81c37556045d7e0253ec52f
 +        }
 +    }
 +
-+    pub(super) fn backs_glass_in_open_group(&self, visible: Bounds<ScaledPixels>) -> bool {
++    pub(super) fn backs_glass_in_open_group(&self, region: &LiquidGlassRegion) -> bool {
++        let visible = region.visible_bounds();
 +        match &*self.open_groups {
 +            [only] => {
 +                only.scene.queued_underlay_steps(visible).is_empty()
 +                    && only
 +                        .scene
-+                        .uniform_paint_beneath(DrawOrder::MAX, visible)
++                        .uniform_paint_beneath(DrawOrder::MAX, region)
 +                        .is_some()
 +            }
 +            _ => false,
@@ -14871,6 +14875,128 @@ index 0000000000000000000000000000000000000000..20ed597bd81c37556045d7e0253ec52f
 +                color: crate::blue(),
 +                transformation: crate::TransformationMatrix::unit(),
 +            })
++        }));
++    }
++
++    fn backed_tile_after(paint: &dyn Fn(&mut Scene)) -> bool {
++        let mut scene = Scene::default();
++        scene.push_group(0.5);
++        scene.insert_primitive(opaque(0., 40.));
++        paint(&mut scene);
++        scene.insert_liquid_glass_with_fallback(
++            LiquidGlassRegion {
++                alpha: 0.6,
++                ..glass(5.)
++            },
++            vec![Primitive::Quad(opaque(5., 10.))],
++        );
++        scene.pop_group();
++        scene.finish();
++        scene
++            .liquid_glass_regions
++            .iter()
++            .any(|region| region.id == 7)
++            && scene.lifted_glass_backing(7).is_some()
++    }
++
++    fn tile_shadow(shape_x: f32) -> crate::Shadow {
++        let still = 32768u32;
++        crate::Shadow {
++            order: 0,
++            blur_radius: ScaledPixels(4.),
++            bounds: square(0., 40.),
++            corner_radii: crate::Corners::default(),
++            content_mask: ContentMask {
++                bounds: square(0., 40.),
++            },
++            color: crate::black().opacity(0.1),
++            shape_bounds: square(shape_x, 10.),
++            shape_corner_radii: crate::Corners::default(),
++            inset: false.into(),
++            knockout: still | (still << 16),
++        }
++    }
++
++    #[test]
++    fn the_plate_redrawn_over_other_paint_is_not_a_uniform_backing() {
++        assert!(backed_tile_after(&|_| {}));
++        assert!(!backed_tile_after(&|scene| {
++            scene.insert_primitive(quad_at(0., 0., 40., 10., crate::blue().opacity(0.5)));
++            scene.insert_primitive(crate::Quad {
++                content_mask: ContentMask {
++                    bounds: square(0., 10.),
++                },
++                ..opaque(0., 40.)
++            });
++        }));
++    }
++
++    #[test]
++    fn a_shadow_tail_over_the_glass_keeps_it_frost_but_its_own_knocked_out_shadow_does_not() {
++        assert!(backed_tile_after(&|scene| {
++            scene.insert_primitive(tile_shadow(5.))
++        }));
++        assert!(!backed_tile_after(&|scene| {
++            scene.insert_primitive(tile_shadow(17.))
++        }));
++        assert!(backed_tile_after(&|scene| {
++            scene.insert_primitive(tile_shadow(17.));
++            scene.insert_liquid_glass_with_fallback(
++                LiquidGlassRegion {
++                    id: 9,
++                    alpha: 0.6,
++                    ..glass(17.)
++                },
++                vec![Primitive::Quad(opaque(17., 10.))],
++            );
++        }));
++    }
++
++    #[test]
++    fn a_rounded_glass_inside_its_own_rounded_shadow_knockout_stays_native() {
++        let radius = ScaledPixels(4.);
++        let mut scene = Scene::default();
++        scene.push_group(0.5);
++        scene.insert_primitive(opaque(0., 40.));
++        scene.insert_primitive(crate::Shadow {
++            shape_corner_radii: crate::Corners::all(radius),
++            ..tile_shadow(5.)
++        });
++        scene.insert_liquid_glass_with_fallback(
++            LiquidGlassRegion {
++                alpha: 0.6,
++                corner_radius: radius,
++                ..glass(5.)
++            },
++            vec![Primitive::Quad(opaque(5., 10.))],
++        );
++        scene.pop_group();
++        scene.finish();
++        assert!(scene.lifted_glass_backing(7).is_some());
++    }
++
++    #[test]
++    fn a_native_layer_between_the_plate_and_the_glass_keeps_it_frost() {
++        assert!(!backed_tile_after(&|scene| {
++            scene.insert_liquid_glass_with_fallback(
++                LiquidGlassRegion {
++                    id: 8,
++                    alpha: 0.6,
++                    ..glass(8.)
++                },
++                vec![Primitive::Quad(opaque(8., 10.))],
++            );
++        }));
++        assert!(!backed_tile_after(&|scene| {
++            scene.insert_primitive(PaintNativeView::new(
++                NativeViewId::for_test(3),
++                HitboxId::placeholder(),
++                square(0., 40.),
++                ContentMask {
++                    bounds: square(0., 40.),
++                },
++                Hsla::default(),
++            ));
 +        }));
 +    }
 +
@@ -18068,10 +18194,10 @@ index 0000000000000000000000000000000000000000..162824f5f1a0049b99fbc6b5371dc712
 +}
 diff --git a/third_party/gpui/gpui/src/scene/underlay.rs b/third_party/gpui/gpui/src/scene/underlay.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..1951d431f8d5712c1ab7f9e63479956b48dc78fb
+index 0000000000000000000000000000000000000000..3c277e3e41d0eb38384e11c048f9e98b889f57a1
 --- /dev/null
 +++ b/third_party/gpui/gpui/src/scene/underlay.rs
-@@ -0,0 +1,1771 @@
+@@ -0,0 +1,1887 @@
 +use super::group::GroupNative;
 +use super::{
 +    DrawOrder, LiquidGlassRegion, PaintOperation, PaintedPath, Primitive, Quad, Scene, Shadow,
@@ -18146,8 +18272,10 @@ index 0000000000000000000000000000000000000000..1951d431f8d5712c1ab7f9e63479956b
 +    pub(super) fn uniform_paint_beneath(
 +        &self,
 +        below: DrawOrder,
-+        visible: Bounds<ScaledPixels>,
++        glass: &LiquidGlassRegion,
 +    ) -> Option<(Rgba, Bounds<ScaledPixels>)> {
++        let visible = glass.visible_bounds();
++        let outline = glass_outline(glass);
 +        let (color, shown, base, base_index) = self.solid_paint_beneath(below, visible)?;
 +        let base_quad = &self.quads[base_index];
 +        let piece_of_base = |quad: &Quad| {
@@ -18160,7 +18288,7 @@ index 0000000000000000000000000000000000000000..1951d431f8d5712c1ab7f9e63479956b
 +        };
 +        let reaches =
 +            |order: DrawOrder, bounds: Bounds<ScaledPixels>| order >= base && within(order, bounds);
-+        let quads_uniform = self
++        let mut over_base = self
 +            .quads
 +            .iter()
 +            .enumerate()
@@ -18169,19 +18297,37 @@ index 0000000000000000000000000000000000000000..1951d431f8d5712c1ab7f9e63479956b
 +                    && (quad.order > base || (quad.order == base && *index >= base_index))
 +                    && within(quad.order, clipped(quad.bounds, quad.content_mask.bounds))
 +            })
-+            .all(|(_, quad)| {
-+                border_clear_of(quad, visible)
-+                    && (piece_of_base(quad) || fills_uniformly(quad, visible))
-+            });
++            .collect::<Vec<_>>();
++        over_base.sort_by_key(|(index, quad)| (quad.order, *index));
++        let mut painted_over = false;
++        let quads_uniform = over_base.into_iter().all(|(_, quad)| {
++            if !border_clear_of(quad, visible) {
++                return false;
++            }
++            if piece_of_base(quad) {
++                return !painted_over;
++            }
++            painted_over = true;
++            fills_uniformly(quad, visible)
++        });
 +        let shadows = self.shadows.iter().any(|shadow| {
 +            !shadow.color.is_transparent()
-+                && !paints_only_a_tail(shadow)
 +                && shadow.order > base
 +                && within(
 +                    shadow.order,
 +                    clipped(shadow.bounds, shadow.content_mask.bounds),
 +                )
++                && !knockout_hides(shadow, &outline)
++                && !self.casts_from_native_glass(shadow)
 +        });
++        let natives = self.native_views.iter().any(|view| {
++            view.order >= base
++                && view.order < below
++                && clipped(view.bounds, view.content_mask.bounds).intersects(&visible)
++        }) || self
++            .native_holes
++            .iter()
++            .any(|(order, hole)| *order >= base && *order <= below && hole.intersects(&visible));
 +        let paths = self.paths.iter().any(|path| {
 +            !path.paint.color.is_transparent()
 +                && reaches(
@@ -18235,6 +18381,7 @@ index 0000000000000000000000000000000000000000..1951d431f8d5712c1ab7f9e63479956b
 +        });
 +        (quads_uniform
 +            && !(shadows
++                || natives
 +                || paths
 +                || underlines
 +                || monochrome
@@ -18470,6 +18617,20 @@ index 0000000000000000000000000000000000000000..1951d431f8d5712c1ab7f9e63479956b
 +}
 +
 +impl Scene {
++    fn casts_from_native_glass(&self, shadow: &Shadow) -> bool {
++        shadow.knocked_out_box().is_some_and(|knockout| {
++            let quantum = knockout_quantum().0;
++            let near = |a: ScaledPixels, b: ScaledPixels| (a.0 - b.0).abs() <= quantum;
++            self.liquid_glass_regions.iter().any(|glass| {
++                glass.triangle.is_none()
++                    && near(glass.bounds.left(), knockout.left())
++                    && near(glass.bounds.top(), knockout.top())
++                    && near(glass.bounds.right(), knockout.right())
++                    && near(glass.bounds.bottom(), knockout.bottom())
++            })
++        })
++    }
++
 +    pub(super) fn paints_within(&self, visible: Bounds<ScaledPixels>) -> bool {
 +        let shows = |bounds: Bounds<ScaledPixels>, mask: Bounds<ScaledPixels>| {
 +            clipped(bounds, mask).intersects(&visible)
@@ -19374,6 +19535,87 @@ index 0000000000000000000000000000000000000000..1951d431f8d5712c1ab7f9e63479956b
 +
 +fn clipped(bounds: Bounds<ScaledPixels>, mask: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {
 +    bounds.intersect(&mask)
++}
++
++fn knockout_quantum() -> ScaledPixels {
++    ScaledPixels(1. / super::SHADOW_KNOCKOUT_UNITS_PER_PIXEL)
++}
++
++fn knockout_hides(shadow: &Shadow, outline: &[Point<ScaledPixels>]) -> bool {
++    shadow.knocked_out_box().is_some_and(|knockout| {
++        let knockout = knockout.dilate(knockout_quantum());
++        outline
++            .iter()
++            .all(|at| inside_rounded(knockout, shadow.shape_corner_radii, *at))
++    })
++}
++
++fn inside_rounded(
++    shape: Bounds<ScaledPixels>,
++    radii: Corners<ScaledPixels>,
++    at: Point<ScaledPixels>,
++) -> bool {
++    at.x >= shape.left()
++        && at.x <= shape.right()
++        && at.y >= shape.top()
++        && at.y <= shape.bottom()
++        && rounded_contains_point(shape, radii, at)
++}
++
++fn glass_outline(glass: &LiquidGlassRegion) -> Vec<Point<ScaledPixels>> {
++    let visible = glass.visible_bounds();
++    let bounds = glass.bounds;
++    let radius = if glass.triangle.is_some() {
++        0.
++    } else {
++        glass
++            .corner_radius
++            .0
++            .clamp(0., bounds.size.width.0.min(bounds.size.height.0) / 2.)
++    };
++    let radii = Corners::all(ScaledPixels(radius));
++    let clamp = |x: f32, y: f32| {
++        point(
++            ScaledPixels(x.clamp(visible.left().0, visible.right().0)),
++            ScaledPixels(y.clamp(visible.top().0, visible.bottom().0)),
++        )
++    };
++    let corners = [
++        (bounds.left().0 + radius, bounds.top().0 + radius, -1., -1.),
++        (bounds.right().0 - radius, bounds.top().0 + radius, 1., -1.),
++        (
++            bounds.right().0 - radius,
++            bounds.bottom().0 - radius,
++            1.,
++            1.,
++        ),
++        (
++            bounds.left().0 + radius,
++            bounds.bottom().0 - radius,
++            -1.,
++            1.,
++        ),
++    ];
++    let arcs = corners.into_iter().flat_map(|(x, y, toward_x, toward_y)| {
++        (0..=8).map(move |step| {
++            let angle = std::f32::consts::FRAC_PI_2 * step as f32 / 8.;
++            (
++                x + toward_x * radius * angle.cos(),
++                y + toward_y * radius * angle.sin(),
++            )
++        })
++    });
++    let shown_corners = [
++        visible.origin,
++        point(visible.right(), visible.top()),
++        point(visible.right(), visible.bottom()),
++        point(visible.left(), visible.bottom()),
++    ]
++    .into_iter()
++    .filter(|at| inside_rounded(bounds, radii, *at));
++    arcs.map(|(x, y)| clamp(x, y))
++        .chain(shown_corners)
++        .collect()
 +}
 +
 +fn fills_uniformly(quad: &Quad, visible: Bounds<ScaledPixels>) -> bool {
