@@ -35,8 +35,17 @@ fn tighten(dir: &Path) -> bool {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
-    let named = dir.components().collect::<std::path::PathBuf>();
-    if named.file_name().is_none() || crate::ipc::socket::ancestor_problem(&named).is_some() {
+    let Ok(absolute) = std::path::absolute(dir) else {
+        return false;
+    };
+    let named = absolute.components().collect::<std::path::PathBuf>();
+    if named.file_name().is_none()
+        || named
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+        || swappable_by_others(&named)
+        || crate::ipc::socket::ancestor_problem(&named).is_some()
+    {
         return false;
     }
     let Ok(name) = std::ffi::CString::new(named.as_os_str().as_bytes()) else {
@@ -61,6 +70,21 @@ fn tighten(dir: &Path) -> bool {
     }
     let private = (meta.mode() & 0o7777 & !0o077) as libc::mode_t;
     unsafe { libc::fchmod(folder.as_raw_fd(), private) == 0 }
+}
+
+#[cfg(unix)]
+fn swappable_by_others(named: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let me = unsafe { libc::geteuid() };
+    named.ancestors().skip(1).any(|ancestor| {
+        let Ok(meta) = std::fs::symlink_metadata(ancestor) else {
+            return true;
+        };
+        let trusted_owner = meta.uid() == 0 || meta.uid() == me;
+        let sticky = meta.is_dir() && meta.mode() & 0o1000 != 0;
+        let writable_by_others = !meta.file_type().is_symlink() && meta.mode() & 0o022 != 0;
+        !trusted_owner || (writable_by_others && !sticky)
+    })
 }
 
 #[cfg(all(test, unix))]
@@ -148,6 +172,25 @@ mod tests {
             ensure(&named).unwrap();
             assert_eq!(mode(&target), 0o777, "{}", named.display());
         }
+    }
+
+    #[test]
+    fn a_folder_reached_through_a_link_others_can_swap_is_left_alone() {
+        let (_root, real) = real_temp();
+        let mine = real.join("mine");
+        std::fs::create_dir(&mine).unwrap();
+        let target = mine.join("ardia-gpui");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o775)).unwrap();
+        let shared = real.join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+        std::os::unix::fs::symlink(&mine, shared.join("alias")).unwrap();
+        ensure(&shared.join("alias/ardia-gpui")).unwrap();
+        assert_eq!(mode(&target), 0o775);
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ensure(&shared.join("alias/ardia-gpui")).unwrap();
+        assert_eq!(mode(&target), 0o700);
     }
 
     #[test]
