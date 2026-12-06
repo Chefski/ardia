@@ -1150,7 +1150,7 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
             let holds = (s.kind == Some(DragKind::Row) || lone_top_app)
                 && s.edge.is_none()
                 && capsule.is_none()
-                && (lone_top_app
+                && ((lone_top_app && home_page)
                     || source.as_ref().is_some_and(|f| f.splits)
                     || (s.pane.is_some() && home_page));
             let split_ready = s.moving.len() < 2 && !drags_split(s);

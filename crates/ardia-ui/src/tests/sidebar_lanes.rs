@@ -595,3 +595,57 @@ fn a_pinned_section_of_only_live_folders_folds_and_a_new_pin_opens_it(cx: &mut T
         "pinning a tab opens the folded section"
     );
 }
+
+#[gpui::test]
+fn a_top_app_held_on_another_profiles_tab_moves_there_without_a_split(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.hold_makes(cx, "split");
+    let top_app = browser.new_tab(cx, "https://mail.test/");
+    browser.act(
+        cx,
+        Action::SetPin {
+            tab: top_app.clone(),
+            pin: Some(TabPin::TILE),
+        },
+    );
+    browser.new_tab(cx, "https://home.test/");
+    let work = work_profile(&browser, cx);
+    switch_to(&browser, cx, &work);
+    let target = browser.new_tab(cx, "https://w-list.test/");
+    browser.new_tab(cx, "https://w-more.test/");
+    let home = browser
+        .state()
+        .profile_order
+        .iter()
+        .find(|p| **p != work)
+        .cloned()
+        .expect("home");
+    switch_to(&browser, cx, &home);
+    browser.redraw(cx);
+    wait_out_paging(&browser, cx);
+    let tile = browser
+        .bounds(cx, selector("tile", top_app.as_str()))
+        .expect("the Top App tile");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    lift_at(&mut visual, tile.center());
+    page_to(&browser, &work);
+    wait_out_paging(&browser, cx);
+    let onto = browser.bounds(cx, row(&target)).expect("the work tab");
+    let right = point(onto.origin.x + onto.size.width * 0.75, onto.center().y);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    rest_on(&mut visual, right);
+    let window = browser.window.as_str().to_owned();
+    assert!(
+        crate::sidebar::drag::with_drag(&window, |s| s.preview.is_none()),
+        "another profile's tab offers no split for a Top App"
+    );
+    visual.simulate_mouse_up(right, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    let state = browser.state();
+    assert!(state.splits.is_empty(), "no split: {:?}", state.splits);
+    assert_eq!(
+        state.tab(top_app.as_str()).map(|t| t.profile_id.clone()),
+        Some(work),
+        "the Top App takes the normal move to the other profile"
+    );
+}
