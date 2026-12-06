@@ -1371,6 +1371,86 @@ mod tests {
     }
 
     #[test]
+    fn translucent_layers_over_the_plate_blend_once_each_in_paint_order() {
+        let layers = [
+            crate::blue().opacity(0.5),
+            crate::green().opacity(0.5),
+            crate::blue().opacity(0.5),
+        ];
+        let mut scene = Scene::default();
+        scene.push_group(0.5);
+        scene.insert_primitive(opaque(0., 40.));
+        for layer in layers {
+            scene.insert_primitive(quad_at(0., 0., 40., 10., layer));
+        }
+        scene.insert_liquid_glass_with_fallback(
+            LiquidGlassRegion {
+                alpha: 0.6,
+                ..glass(5.)
+            },
+            vec![Primitive::Quad(opaque(5., 10.))],
+        );
+        scene.pop_group();
+        scene.finish();
+        let backing = scene.lifted_glass_backing(7).expect("a uniform backing");
+        let mut expected = crate::Rgba::from(crate::red());
+        for layer in layers {
+            expected = expected.blend(crate::Rgba::from(layer));
+        }
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-5;
+        assert!(
+            close(backing.color.r, expected.r)
+                && close(backing.color.g, expected.g)
+                && close(backing.color.b, expected.b),
+            "{:?} vs {expected:?}",
+            backing.color
+        );
+    }
+
+    #[test]
+    fn a_shadow_that_only_matches_a_glass_elsewhere_keeps_the_tile_frost() {
+        assert!(!backed_tile_after(&|scene| {
+            scene.insert_liquid_glass_with_fallback(
+                LiquidGlassRegion {
+                    id: 9,
+                    alpha: 0.6,
+                    ..glass(17.)
+                },
+                vec![Primitive::Quad(opaque(17., 10.))],
+            );
+            scene.insert_primitive(tile_shadow(17.));
+        }));
+    }
+
+    #[test]
+    fn a_glass_whose_corners_reach_past_a_rounder_knockout_keeps_it_frost() {
+        let backed = |glass_radius: f32, knockout_radius: f32| {
+            let mut scene = Scene::default();
+            scene.push_group(0.5);
+            scene.insert_primitive(opaque(0., 40.));
+            scene.insert_primitive(crate::Shadow {
+                shape_corner_radii: crate::Corners::all(ScaledPixels(knockout_radius)),
+                ..tile_shadow(5.)
+            });
+            scene.insert_liquid_glass_with_fallback(
+                LiquidGlassRegion {
+                    alpha: 0.6,
+                    corner_radius: ScaledPixels(glass_radius),
+                    ..glass(5.)
+                },
+                vec![Primitive::Quad(opaque(5., 10.))],
+            );
+            scene.pop_group();
+            scene.finish();
+            scene.lifted_glass_backing(7).is_some()
+        };
+        assert!(backed(4., 4.));
+        assert!(backed(5., 4.));
+        assert!(!backed(3., 4.));
+        assert!(!backed(0., 0.5));
+    }
+
+    #[test]
     fn a_native_layer_between_the_plate_and_the_glass_keeps_it_frost() {
         assert!(!backed_tile_after(&|scene| {
             scene.insert_liquid_glass_with_fallback(

@@ -320,7 +320,10 @@ fn the_hover_cards_tiles_stay_native_glass_on_the_card_through_the_whole_fade(
     let rest = card_glass(&browser, cx, card);
     let strength = crate::primitives::glass::CONTROL_GLASS_STRENGTH;
     let tiles = rest.native.len();
-    assert!(tiles >= 2, "each action tile is native glass: {rest:?}");
+    assert_eq!(
+        tiles, 3,
+        "each of the three action tiles is native glass: {rest:?}"
+    );
     assert!(
         rest.native
             .iter()
@@ -342,8 +345,8 @@ fn the_hover_cards_tiles_stay_native_glass_on_the_card_through_the_whole_fade(
         );
         for (shown, last) in glass.shown.iter().zip(&last_shown) {
             assert!(
-                *shown > 0.0 && *shown < 1.0 && shown >= last,
-                "fade in: every native tile brightens with the card: {fading_in:?}"
+                *shown > 0.0 && *shown < 1.0 && shown > last,
+                "fade in: every native tile brightens with the card on every frame: {fading_in:?}"
             );
         }
         last_shown = glass.shown.clone();
@@ -385,8 +388,8 @@ fn the_hover_cards_tiles_stay_native_glass_on_the_card_through_the_whole_fade(
         );
         for (shown, last) in glass.shown.iter().zip(&last_shown) {
             assert!(
-                *shown > 0.0 && shown <= last,
-                "fade out: every native tile dims with the card: {fading_out:?}"
+                *shown > 0.0 && shown < last,
+                "fade out: every native tile dims with the card on every frame: {fading_out:?}"
             );
         }
         last_shown = glass.shown.clone();
