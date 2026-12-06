@@ -233,6 +233,76 @@ fn a_split_view_panes_speaker_mutes_and_unmutes_without_switching_panes(cx: &mut
 }
 
 #[gpui::test]
+fn a_narrow_split_view_panes_speaker_stays_under_the_pointer_and_mutes(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new().set("sidebarWidth", 160.0),
+            from_sync: false,
+        },
+    );
+    let playing = browser.new_tab(cx, "https://example.org/");
+    let shown = browser.new_tab(cx, "https://example.net/");
+    browser.act(
+        cx,
+        Action::SplitTabs {
+            tabs: vec![playing.clone(), shown.clone()],
+            orientation: ardia_state::model::Orientation::Horizontal,
+        },
+    );
+    browser.act(cx, Action::ActivateTab { tab: shown.clone() });
+    browser.settle_rows(cx);
+    audible(&browser, cx, &playing);
+    let pane = browser
+        .bounds(cx, selector("split-pane", &playing))
+        .expect("the tabs share a Split View row");
+    let icon = crate::sidebar::tab_row::PANE_ICON;
+    let shape = crate::sidebar::tab_row::split_pane_shape();
+    assert!(
+        f32::from(pane.size.width)
+            < crate::sidebar::tab_row::pane_controls_width(shape)
+                + crate::sidebar::tab_row::pane_favicon_width(icon)
+                + crate::sidebar::tab_row::pane_speaker_width(icon),
+        "the pane {pane:?} is too narrow for the favicon, the speaker and the close button"
+    );
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(point(px(1.), px(400.)), None, Modifiers::none());
+    visual.run_until_parked();
+    browser.redraw(cx);
+    let resting = browser
+        .bounds(cx, selector("pane-mute", &playing))
+        .expect("the resting pane shows its speaker");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(resting.center(), None, Modifiers::none());
+    visual.run_until_parked();
+    browser.redraw(cx);
+    let hovered = browser
+        .bounds(cx, selector("pane-mute", &playing))
+        .expect("the hovered pane keeps its speaker");
+    assert_eq!(hovered, resting, "hovering the pane moved its speaker");
+    let close = browser
+        .bounds(cx, selector("split-pane-close", &playing))
+        .expect("the hovered pane shows its close button");
+    assert!(
+        hovered.right() <= close.left(),
+        "{hovered:?} runs under {close:?}"
+    );
+    assert!(
+        close.right() <= pane.right(),
+        "{close:?} spills past {pane:?}"
+    );
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_click(resting.center(), Modifiers::none());
+    visual.run_until_parked();
+    assert!(
+        muted(&browser, &playing),
+        "the click where the speaker rested mutes"
+    );
+    assert_eq!(browser.active(), shown, "the click selects no pane");
+}
+
+#[gpui::test]
 fn a_top_app_tiles_speaker_badge_mutes_without_selecting(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let playing = browser.active();
