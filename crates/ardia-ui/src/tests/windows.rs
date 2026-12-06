@@ -859,6 +859,110 @@ fn opening_settings_to_a_pane_drops_the_search_and_counts_it(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn settings_brought_forward_from_behind_a_window_drops_the_old_search(cx: &mut TestAppContext) {
+    struct Browser;
+    impl gpui::Render for Browser {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            gpui::div()
+        }
+    }
+    let activate = |cx: &mut TestAppContext, window: gpui::AnyWindowHandle| {
+        cx.update(|cx| {
+            window
+                .update(cx, |_, window, _| window.activate_window())
+                .expect("open")
+        });
+        cx.run_until_parked();
+    };
+    let bring_forward = |cx: &mut TestAppContext, window: gpui::AnyWindowHandle| {
+        let alive = cx.update(|cx| crate::bring_forward_utility(window, true, cx));
+        cx.run_until_parked();
+        alive
+    };
+    let (_, handle) = settings(cx);
+    let browser: gpui::AnyWindowHandle = cx.add_window(|_, _| Browser).into();
+    activate(cx, handle.into());
+    click(cx, handle.into(), "settings-search");
+    cx.simulate_input(handle.into(), "borderless");
+    cx.run_until_parked();
+    let search = |cx: &mut TestAppContext| {
+        handle
+            .read_with(cx, |view, cx| view.search_text(cx).to_owned())
+            .expect("open")
+    };
+
+    assert!(bring_forward(cx, handle.into()));
+    assert_eq!(
+        search(cx),
+        "borderless",
+        "asking for Settings while it is in front keeps what is being typed"
+    );
+    assert!(bounds(cx, handle.into(), "settings-pane:General").is_none());
+
+    activate(cx, browser);
+    assert!(bring_forward(cx, handle.into()));
+    assert_eq!(search(cx), "");
+    assert!(bounds(cx, handle.into(), "settings-pane:General").is_some());
+    assert_eq!(cx.update(|cx| cx.active_window()), Some(handle.into()));
+
+    cx.update(|cx| {
+        handle
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("open")
+    });
+    cx.run_until_parked();
+    assert!(!bring_forward(cx, handle.into()));
+}
+
+#[gpui::test]
+fn a_switch_flipped_mid_search_keeps_the_search_until_settings_reopens(cx: &mut TestAppContext) {
+    let sharing = super::usage_sharing::sharing_on("settings-reopen-clears-search");
+    let (host, handle) = settings(cx);
+    click(cx, handle.into(), "settings-pane:Shortcuts");
+    click(cx, handle.into(), "shortcuts-search");
+    cx.simulate_input(handle.into(), "tab");
+    click(cx, handle.into(), "settings-search");
+    cx.simulate_input(handle.into(), "outlines");
+    cx.run_until_parked();
+    click(
+        cx,
+        handle.into(),
+        "settings-result:appearance.elementOutlines",
+    );
+    assert!(host.store().snapshot().settings.element_outlines);
+    click(cx, handle.into(), "toggle:elementOutlines");
+    assert!(!host.store().snapshot().settings.element_outlines);
+    let texts = |cx: &mut TestAppContext| {
+        handle
+            .read_with(cx, |view, cx| {
+                (
+                    view.search_text(cx).to_owned(),
+                    view.shortcut_search_text(cx).to_owned(),
+                )
+            })
+            .expect("open")
+    };
+    assert_eq!(texts(cx), ("outlines".to_owned(), "tab".to_owned()));
+    assert!(bounds(cx, handle.into(), "settings-pane:General").is_none());
+    let _ = sharing.taken();
+    handle
+        .update(cx, |view, _, cx| view.reopen(cx))
+        .expect("open");
+    cx.run_until_parked();
+    assert_eq!(texts(cx), (String::new(), String::new()));
+    assert!(bounds(cx, handle.into(), "settings-pane:General").is_some());
+    assert_eq!(sharing.take_one("settings_reopens_cleared_search"), 1);
+    handle
+        .update(cx, |view, _, cx| view.reopen(cx))
+        .expect("open");
+    assert_eq!(sharing.take_one("settings_reopens_cleared_search"), 0);
+}
+
+#[gpui::test]
 fn the_general_pane_counts_each_time_it_shows_an_unanswering_blocker(cx: &mut TestAppContext) {
     let sharing = super::usage_sharing::sharing_on("content-blocker-unavailable");
     let (host, handle) = settings(cx);

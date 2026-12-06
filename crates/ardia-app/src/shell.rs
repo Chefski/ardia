@@ -836,14 +836,7 @@ impl Shell {
     fn open_utility(&mut self, kind: UtilityWindowKind, cx: &mut App) {
         if let Some(handle) = self.utility.get(&kind).copied() {
             let background = self.coordinator.config().background;
-            let alive = handle
-                .update(cx, |_, window, _| {
-                    if !background {
-                        window.activate_window();
-                    }
-                })
-                .is_ok();
-            if alive {
+            if ardia_ui::bring_forward_utility(handle, !background, cx) {
                 return;
             }
             self.utility.remove(&kind);

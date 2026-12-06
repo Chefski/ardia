@@ -460,7 +460,7 @@ impl SettingsWindowView {
         cx: &mut Context<Self>,
     ) {
         self.stop_recording(cx);
-        self.drop_search(cx);
+        self.drop_searches(cx);
         if self.automations.has_sheet() {
             automations::close_sheet(self, cx);
             window.focus(&self.focus, cx);
@@ -534,6 +534,14 @@ impl SettingsWindowView {
         &self.state
     }
 
+    pub fn search_text<'a>(&self, cx: &'a App) -> &'a str {
+        self.search.read(cx).text()
+    }
+
+    pub fn shortcut_search_text<'a>(&self, cx: &'a App) -> &'a str {
+        self.shortcut_search.read(cx).text()
+    }
+
     pub fn recording(&self) -> Option<&SharedString> {
         self.recording.as_ref()
     }
@@ -552,9 +560,34 @@ impl SettingsWindowView {
         self.blocker_outage_noted = outage;
     }
 
-    fn drop_search(&mut self, cx: &mut Context<Self>) {
+    pub fn reopen(&mut self, cx: &mut Context<Self>) {
+        if self.drop_searches(cx) {
+            ardia_telemetry::counts::count("settings_reopens_cleared_search");
+            cx.notify();
+        }
+    }
+
+    fn drop_searches(&mut self, cx: &mut Context<Self>) -> bool {
+        let settings = self.drop_search(cx);
+        let shortcuts = self.drop_shortcut_search(cx);
+        let detail = subpages::drop_search(self, cx);
+        settings || shortcuts || detail
+    }
+
+    fn drop_shortcut_search(&mut self, cx: &mut Context<Self>) -> bool {
+        self.keyword_settle = None;
+        if self.shortcut_query.is_empty() {
+            return false;
+        }
+        self.shortcut_search
+            .update(cx, |input, cx| input.set_text("", false, cx));
+        self.shortcut_query.clear();
+        true
+    }
+
+    fn drop_search(&mut self, cx: &mut Context<Self>) -> bool {
         if self.query.is_empty() {
-            return;
+            return false;
         }
         if !self.query.trim().is_empty() {
             ardia_telemetry::counts::count("settings_searches_dropped");
@@ -565,6 +598,7 @@ impl SettingsWindowView {
         self.selected_result = 0;
         self.previewing = false;
         self.preview_task = None;
+        true
     }
 
     fn report_pane(&mut self, active: bool) {
