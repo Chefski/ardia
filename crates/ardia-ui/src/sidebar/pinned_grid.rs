@@ -272,8 +272,7 @@ fn status(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
     }
     let (box_w, box_h) = row_look::TILE_STATUS_BOX;
     let (inset_x, inset_y) = row_look::TILE_STATUS_INSET;
-    let mute = ardia_state::mute::mute_state(c.state, tab);
-    let playing = tab.live.audible || mute.is_some();
+    let speaker = crate::sidebar::tab_row::speaker_glyph(c, tab);
     let pip = c.host.media_pip_open(&tab.id);
     let unread = tab_unread(&c.state.settings, tab);
     Some(
@@ -298,26 +297,23 @@ fn status(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
                         )),
                 )
             })
-            .when(playing, |this| {
+            .when_some(speaker, |this, glyph| {
                 this.child(
-                    div()
-                        .absolute()
-                        .bottom(px(inset_y))
-                        .right(px(inset_x))
-                        .w(px(box_w))
-                        .h(px(box_h))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon(
-                            if mute.is_some() {
-                                Icon::SpeakerSlash
-                            } else {
-                                Icon::Speaker
-                            },
-                            row_look::TILE_STATUS_SPEAKER,
-                            c.p.text_secondary,
-                        )),
+                    crate::sidebar::tab_row::speaker_badge(
+                        c,
+                        tab,
+                        crate::sidebar::tab_row::SpeakerBadge {
+                            id: "tile-mute",
+                            size: (box_w, box_h),
+                            radius: row_look::TILE_STATUS_RADIUS,
+                            backing: None,
+                        },
+                        icon(glyph, row_look::TILE_STATUS_SPEAKER, c.p.text_secondary)
+                            .into_any_element(),
+                    )
+                    .absolute()
+                    .bottom(px(inset_y))
+                    .right(px(inset_x)),
                 )
             })
             .when_some(unread, |this, unread| {

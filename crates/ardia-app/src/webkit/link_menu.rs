@@ -23,6 +23,14 @@ pub fn note_copied(copy: &LinkCopy) {
     }
 }
 
+pub fn page_menu_link_copy(address: &str) -> Option<String> {
+    let copy = link_copy(address)?;
+    if copy.removed_tracker {
+        ardia_telemetry::counts::count("url_copies_cleaned");
+    }
+    Some(copy.url)
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) mod mac {
     use objc2::msg_send;
@@ -61,5 +69,25 @@ mod tests {
         assert_eq!(plain.url, "https://shop.example/item?id=7");
         assert!(!plain.removed_tracker);
         assert_eq!(link_copy(""), None);
+    }
+
+    #[test]
+    fn chromium_copy_link_address_asks_the_app_and_gets_the_clean_link() {
+        let policy = crate::policy::AppPolicy::new(std::sync::Weak::new(), []);
+        let ask = |link: &str| {
+            ardia_engine::policy::answer_json(
+                &policy,
+                &serde_json::json!({"question": "linkToCopy", "tab": 3, "value": link}),
+            )
+        };
+        assert_eq!(
+            ask("https://shop.example/item?utm_source=news&id=7&fbclid=abc&gclid=x"),
+            Some(serde_json::json!("https://shop.example/item?id=7"))
+        );
+        assert_eq!(
+            ask("https://shop.example/item?id=7"),
+            Some(serde_json::json!("https://shop.example/item?id=7"))
+        );
+        assert_eq!(ask(""), None);
     }
 }

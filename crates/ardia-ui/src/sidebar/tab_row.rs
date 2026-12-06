@@ -455,42 +455,89 @@ fn pip_button(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
     )
 }
 
-fn speaker(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
-    let mute = ardia_state::mute::mute_state(c.state, tab);
-    if !tab.live.audible && mute.is_none() {
-        return None;
+pub fn toggle_mute_press(
+    c: &Chrome,
+    tab: &Tab,
+) -> impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static {
+    let emit = c.emit.clone();
+    let msg = Msg::Stores(ardia_state::mute::toggle_mute(c.state, tab));
+    move |_, window, cx| {
+        cx.stop_propagation();
+        emit.send(msg.clone(), window, cx);
     }
-    let muted = mute.is_some();
+}
+
+pub fn speaker_glyph(c: &Chrome, tab: &Tab) -> Option<Icon> {
+    let mute = ardia_state::mute::mute_state(c.state, tab);
+    (tab.live.audible || mute.is_some()).then_some(if mute.is_some() {
+        Icon::SpeakerSlash
+    } else {
+        Icon::Speaker
+    })
+}
+
+pub struct SpeakerBadge {
+    pub id: &'static str,
+    pub size: (f32, f32),
+    pub radius: f32,
+    pub backing: Option<gpui::Hsla>,
+}
+
+pub fn speaker_badge(
+    c: &Chrome,
+    tab: &Tab,
+    badge: SpeakerBadge,
+    glyph: AnyElement,
+) -> gpui::Stateful<gpui::Div> {
+    let title = ardia_state::mute::mute_title(ardia_state::mute::mute_state(c.state, tab));
+    let selector = format!("{}:{}", badge.id, tab.id);
+    let (w, h) = badge.size;
+    div()
+        .id(row_id(badge.id, tab.id.as_str()))
+        .a11y_button(title)
+        .debug_selector(move || selector)
+        .w(px(w))
+        .h(px(h))
+        .rounded(px(badge.radius))
+        .when_some(badge.backing, |this, fill| this.bg(fill))
+        .flex()
+        .items_center()
+        .justify_center()
+        .tooltip(tooltip(title.into(), c.p))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(toggle_mute_press(c, tab))
+        .child(
+            div()
+                .id("fill")
+                .absolute()
+                .inset_0()
+                .rounded(px(badge.radius))
+                .hover(|s| s.bg(c.p.toolbar_hover))
+                .active(|s| s.bg(c.p.toolbar_pressed)),
+        )
+        .child(glyph)
+}
+
+fn speaker(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
+    let glyph = speaker_glyph(c, tab)?;
     let (w, h) = STATUS_GLYPH_FRAME;
     Some(
-        div()
-            .id(row_id("mute", tab.id.as_str()))
-            .a11y_button(ardia_state::mute::mute_title(mute))
-            .debug_selector(|| "row-mute".into())
-            .flex_none()
-            .ml(px(STATUS_GAP - TITLE_GAP))
-            .w(px(c.points(w)))
-            .h(px(c.look.icon_points(h)))
-            .flex()
-            .items_center()
-            .justify_center()
-            .active(|s| s.scale(crate::primitives::tokens::press_scale::ICON))
-            .tooltip(tooltip(ardia_state::mute::mute_title(mute).into(), c.p))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(
-                c.emit
-                    .click(Msg::Stores(ardia_state::mute::toggle_mute(c.state, tab))),
-            )
-            .child(icon(
-                if muted {
-                    Icon::SpeakerSlash
-                } else {
-                    Icon::Speaker
-                },
-                c.points(12.),
-                c.p.text_tab,
-            ))
-            .into_any_element(),
+        speaker_badge(
+            c,
+            tab,
+            SpeakerBadge {
+                id: "row-mute",
+                size: (c.points(w), c.look.icon_points(h)),
+                radius: row_look::close_radius(),
+                backing: None,
+            },
+            icon(glyph, c.points(12.), c.p.text_tab).into_any_element(),
+        )
+        .relative()
+        .flex_none()
+        .ml(px(STATUS_GAP - TITLE_GAP))
+        .active(|s| s.scale(crate::primitives::tokens::press_scale::ICON))
+        .into_any_element(),
     )
 }
 

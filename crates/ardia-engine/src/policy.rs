@@ -159,6 +159,11 @@ pub trait HostPolicy: Send + Sync {
         None
     }
 
+    fn link_to_copy(&self, tab: EngineTabId, link: &str) -> Option<String> {
+        let _ = (tab, link);
+        None
+    }
+
     fn menu_item_enabled(&self, command: &str, arg: Option<&str>) -> bool {
         let _ = arg;
         command != "noop"
@@ -289,6 +294,9 @@ pub fn answer_json(policy: &dyn HostPolicy, question: &Value) -> Option<Value> {
         "runContextMenu" => {
             policy.run_context_menu(tab, question.get("menu").unwrap_or(&Value::Null))
         }
+        "linkToCopy" => policy
+            .link_to_copy(tab, question.get("value")?.as_str()?)
+            .map(Value::String),
         _ => None,
     }
 }

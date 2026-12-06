@@ -1748,6 +1748,11 @@ static void EmitTitle(ArdiaCoreTab *tab, NSString *event) {
   });
 }
 
+- (NSString *)tab:(ArdiaCoreTab *)tab linkToCopy:(NSString *)url {
+  id link = Answer(@{@"question" : @"linkToCopy", @"tab" : @(TabIdent(tab)), @"value" : url ?: @""});
+  return [link isKindOfClass:NSString.class] && [link length] ? link : nil;
+}
+
 - (void)tab:(ArdiaCoreTab *)tab shareFromContextMenu:(NSDictionary<NSString *, id> *)share {
   NSMutableDictionary *item = [(share ?: @{}) mutableCopy];
   id image = item[@"image"];

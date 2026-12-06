@@ -952,13 +952,108 @@ mod mac {
         }
     }
 
+    fn bounds_of(shot: &mut Shot, selector: String) -> gpui::Bounds<Pixels> {
+        shot.cx
+            .update_window(shot.handle, |_, window, _| window.debug_bounds(&selector))
+            .expect("the window is open")
+            .unwrap_or_else(|| panic!("{selector} is drawn"))
+    }
+
+    fn press(shot: &mut Shot, at: Point<Pixels>) {
+        for input in [
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Modifiers::none(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Modifiers::none(),
+                click_count: 1,
+            }),
+        ] {
+            mouse(shot, input);
+        }
+        shot.settle();
+    }
+
+    fn shoot_tab_speakers() {
+        for (look, surface) in [
+            ("light", "row"),
+            ("dark", "row"),
+            ("light", "strip"),
+            ("dark", "strip"),
+            ("light", "tile"),
+            ("dark", "tile"),
+        ] {
+            let mut tabs: Vec<TabId> = Vec::new();
+            let mut shot = Shot::open(|host, window| {
+                tabs = titled_tabs(host, window, 3);
+                host.dispatch(Action::UpdateSettings {
+                    patch: SettingsPatch::new()
+                        .set("appearance", look)
+                        .set("showTopAppBadges", true),
+                    from_sync: false,
+                });
+                host.dispatch(Action::SetTabLayout {
+                    window: Some(window.clone()),
+                    layout: if surface == "strip" {
+                        TabLayout::Top
+                    } else {
+                        TabLayout::Sidebar
+                    },
+                });
+                if surface == "tile" {
+                    host.dispatch(Action::SetPin {
+                        tab: tabs[0].clone(),
+                        pin: Some(ardia_state::model::TabPin::TILE),
+                    });
+                }
+                for tab in &tabs[..2] {
+                    host.dispatch(Action::UpdatePage {
+                        tab: tab.clone(),
+                        update: ardia_state::actions::PageUpdate {
+                            audible: Some(true),
+                            ..Default::default()
+                        },
+                    });
+                }
+            });
+            let (width, height) = if surface == "strip" {
+                (900, 60)
+            } else {
+                (260, 300)
+            };
+            let name = format!("speaker-{surface}-{look}");
+            let target = tabs[0].clone();
+            let speaker = bounds_of(&mut shot, format!("{surface}-mute:{target}"));
+            shot.pointer(speaker.center());
+            shot.film_frame(&name, 0, width, height);
+            press(&mut shot, speaker.center());
+            shot.pointer(speaker.center());
+            shot.film_frame(&name, 1, width, height);
+            let state = shot.host.store().snapshot();
+            eprintln!(
+                "{name}: muted {} selected {}",
+                state.tab(target.as_str()).is_some_and(|t| t.muted),
+                state
+                    .active_tab(shot.window.as_str())
+                    .is_some_and(|t| t.id == target)
+            );
+        }
+    }
+
     pub fn main() {
         if std::env::var_os("ARDIA_SHOTS").is_none() {
             eprintln!("shots: set ARDIA_SHOTS=<dir> and ARDIA_SHOT_LABEL=<label> to render them");
             return;
         }
-        let films: [(&str, fn()); 16] = [
+        let films: &[(&str, fn())] = &[
             ("sleeping-tabs", shoot_sleeping_and_live_tabs_side_by_side),
+            ("tab-speakers", shoot_tab_speakers),
             (
                 "settings-auto-hide",
                 shoot_the_auto_hide_tabs_row_in_settings,
@@ -1004,7 +1099,7 @@ mod mac {
             ),
         ];
         if let Ok(only) = std::env::var("ARDIA_SHOT_ONLY") {
-            for (name, film) in films {
+            for &(name, film) in films {
                 if only.split(',').any(|o| o == name) {
                     film();
                 }
@@ -1013,7 +1108,7 @@ mod mac {
         }
         shoot_a_hovered_strip_tab();
         shoot_the_bookmarks_bar_on_a_light_site_in_a_dark_window();
-        for (_, film) in films {
+        for &(_, film) in films {
             film();
         }
     }

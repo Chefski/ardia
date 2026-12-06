@@ -1111,33 +1111,35 @@ fn tab_chip_tucked(c: &Chrome, tab: &Tab, width: f32, tuck: Option<TabId>) -> An
                 compact && sound && c.host.tab_capture(&tab.id).is_none(),
                 |this| {
                     this.child(
-                        div()
-                            .absolute()
-                            .right(px(-AUDIO_BADGE / 2.0 + 2.0))
-                            .bottom(px(-AUDIO_BADGE / 2.0 + 2.0))
-                            .size(px(AUDIO_BADGE))
-                            .rounded_full()
-                            .bg(hsla(c.look.theme.window_tint[0]))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                crate::primitives::icons::symbol_icon(
-                                    if mute.is_some() {
-                                        "speaker.slash.fill"
-                                    } else {
-                                        "speaker.wave.2.fill"
-                                    },
-                                    if mute.is_some() {
-                                        Icon::SpeakerSlash
-                                    } else {
-                                        Icon::Speaker
-                                    },
-                                    7.,
-                                    p.text_tab,
-                                )
-                                .fit_within(AUDIO_BADGE - 2.0, AUDIO_BADGE - 2.0),
-                            ),
+                        crate::sidebar::tab_row::speaker_badge(
+                            c,
+                            tab,
+                            crate::sidebar::tab_row::SpeakerBadge {
+                                id: "strip-badge-mute",
+                                size: (AUDIO_BADGE, AUDIO_BADGE),
+                                radius: AUDIO_BADGE / 2.0,
+                                backing: Some(hsla(c.look.theme.window_tint[0])),
+                            },
+                            crate::primitives::icons::symbol_icon(
+                                if mute.is_some() {
+                                    "speaker.slash.fill"
+                                } else {
+                                    "speaker.wave.2.fill"
+                                },
+                                if mute.is_some() {
+                                    Icon::SpeakerSlash
+                                } else {
+                                    Icon::Speaker
+                                },
+                                7.,
+                                p.text_tab,
+                            )
+                            .fit_within(AUDIO_BADGE - 2.0, AUDIO_BADGE - 2.0)
+                            .into_any_element(),
+                        )
+                        .absolute()
+                        .right(px(-AUDIO_BADGE / 2.0 + 2.0))
+                        .bottom(px(-AUDIO_BADGE / 2.0 + 2.0)),
                     )
                 },
             ),
@@ -1145,26 +1147,29 @@ fn tab_chip_tucked(c: &Chrome, tab: &Tab, width: f32, tuck: Option<TabId>) -> An
     .when(!compact && sound, |this| {
         let muted = mute.is_some();
         this.child(
-            div().ml(px(CHIP_LABEL_GAP)).child(
-                IconButton::new(
-                    row_id("strip-mute", tab.id.as_str()),
-                    if muted {
-                        Icon::SpeakerSlash
-                    } else {
-                        Icon::Speaker
-                    },
-                    c.p,
-                )
-                .square(16., 4.)
-                .glyph(11.)
-                .color(site_ink.map_or(p.text_tab, |s| s.icon))
-                .fills(gpui::transparent_black(), gpui::transparent_black())
-                .tooltip(ardia_state::mute::mute_title(mute), c.p)
-                .on_click(
-                    c.emit
-                        .click(Msg::Stores(ardia_state::mute::toggle_mute(c.state, tab))),
+            div()
+                .ml(px(CHIP_LABEL_GAP))
+                .debug_selector({
+                    let id = tab.id.clone();
+                    move || format!("strip-mute:{id}")
+                })
+                .child(
+                    IconButton::new(
+                        row_id("strip-mute", tab.id.as_str()),
+                        if muted {
+                            Icon::SpeakerSlash
+                        } else {
+                            Icon::Speaker
+                        },
+                        c.p,
+                    )
+                    .square(16., 4.)
+                    .glyph(11.)
+                    .color(site_ink.map_or(p.text_tab, |s| s.icon))
+                    .fills(p.toolbar_hover, p.toolbar_pressed)
+                    .tooltip(ardia_state::mute::mute_title(mute), c.p)
+                    .on_click(crate::sidebar::tab_row::toggle_mute_press(c, tab)),
                 ),
-            ),
         )
     })
     .when(renaming, |this| {

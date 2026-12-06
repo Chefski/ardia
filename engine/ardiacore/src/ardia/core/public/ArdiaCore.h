@@ -273,6 +273,7 @@ ARDIACORE_EXPORT
     contextMenuCommand:(NSString*)itemId
                   text:(NSString*)selection
              modifiers:(NSDictionary<NSString*, NSNumber*>*)modifiers;
+- (nullable NSString*)tab:(ArdiaCoreTab*)tab linkToCopy:(NSString*)url;
 - (void)tab:(ArdiaCoreTab*)tab shareFromContextMenu:(NSDictionary<NSString*, id>*)share;
 - (void)tab:(ArdiaCoreTab*)tab didShowContextMenu:(NSArray<NSDictionary*>*)items;
 - (nullable NSDictionary<NSString*, id>*)tab:(ArdiaCoreTab*)tab

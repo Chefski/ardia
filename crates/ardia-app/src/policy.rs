@@ -144,6 +144,11 @@ impl HostPolicy for AppPolicy {
             .unwrap_or_default()
     }
 
+    fn link_to_copy(&self, tab: EngineTabId, link: &str) -> Option<String> {
+        let _ = tab;
+        crate::webkit::link_menu::page_menu_link_copy(link)
+    }
+
     fn run_context_menu(
         &self,
         tab: EngineTabId,

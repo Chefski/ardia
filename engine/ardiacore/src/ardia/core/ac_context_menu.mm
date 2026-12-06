@@ -38,6 +38,7 @@
 #import "ardia/core/ardiacore_internal.h"
 #include "ui/events/event_constants.h"
 #include "ui/base/page_transition_types.h"
+#include "url/gurl.h"
 #include "ui/base/window_open_disposition.h"
 
 namespace ardiacore {
@@ -302,6 +303,9 @@ class ACContextMenu : public RenderViewContextMenuMacCocoa {
                               std::string(), true, base::DoNothing());
       return;
     }
+    if (command_id == IDC_CONTENT_CONTEXT_COPYLINKLOCATION) {
+      UseHostLinkToCopy();
+    }
     if (command_id >= kShareFirst && command_id <= kShareLast) {
       const size_t share = command_id - kShareFirst;
       if (share < shares_.size() && GetRenderFrameHost()) {
@@ -330,6 +334,21 @@ class ACContextMenu : public RenderViewContextMenuMacCocoa {
   }
 
  private:
+  void UseHostLinkToCopy() {
+    ArdiaCoreTab* tab = TabOf(source_web_contents_);
+    id<ArdiaCoreTabDelegate> delegate = tab.delegate;
+    if (![delegate respondsToSelector:@selector(tab:linkToCopy:)]) {
+      return;
+    }
+    NSString* host_link =
+        [delegate tab:tab linkToCopy:base::SysUTF8ToNSString(params_.link_url.spec())];
+    const GURL link(base::SysNSStringToUTF8(host_link ?: @""));
+    if (link.is_valid() && link.SchemeIsHTTPOrHTTPS() &&
+        params_.link_url.SchemeIsHTTPOrHTTPS()) {
+      params_.link_url = link;
+    }
+  }
+
   bool ShowThroughHost() {
     static const bool to_host = BackgroundInstance() || TestFlag("contextMenu");
     if (!to_host) {

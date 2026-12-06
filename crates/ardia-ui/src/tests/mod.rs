@@ -119,6 +119,7 @@ mod sync_sheets;
 mod tab_hold;
 mod tab_layout_toggle;
 mod tab_number_keys;
+mod tab_speaker;
 mod tab_strip_close;
 #[cfg(target_os = "macos")]
 mod tab_switcher_keys;
