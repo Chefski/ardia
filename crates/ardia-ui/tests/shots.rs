@@ -957,7 +957,7 @@ mod mac {
             eprintln!("shots: set ARDIA_SHOTS=<dir> and ARDIA_SHOT_LABEL=<label> to render them");
             return;
         }
-        let films: [(&str, fn()); 16] = [
+        let films: &[(&str, fn())] = &[
             ("sleeping-tabs", shoot_sleeping_and_live_tabs_side_by_side),
             (
                 "settings-auto-hide",
@@ -1004,7 +1004,7 @@ mod mac {
             ),
         ];
         if let Ok(only) = std::env::var("ARDIA_SHOT_ONLY") {
-            for (name, film) in films {
+            for &(name, film) in films {
                 if only.split(',').any(|o| o == name) {
                     film();
                 }
@@ -1013,7 +1013,7 @@ mod mac {
         }
         shoot_a_hovered_strip_tab();
         shoot_the_bookmarks_bar_on_a_light_site_in_a_dark_window();
-        for (_, film) in films {
+        for &(_, film) in films {
             film();
         }
     }
