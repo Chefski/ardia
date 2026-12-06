@@ -7,6 +7,7 @@ use crate::coordinator::AppCoordinator;
 use crate::maps::ProfileMap;
 
 pub const ZOOM_FACTOR_BASE: f64 = 1.2;
+pub const DEFAULT_ZOOM_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub type ProfileKey = (EngineProfileId, u64);
 
@@ -66,6 +67,12 @@ impl AppCoordinator {
                     log::debug!("the engine didn't take the default page zoom: {problem}");
                     if let Some(me) = me.upgrade() {
                         forget_failed(&mut me.bridge.lock().default_page_zoom, key, factor);
+                        me.later_under(
+                            "ardia-default-page-zoom-retry",
+                            crate::counted::token(),
+                            DEFAULT_ZOOM_RETRY,
+                            AppCoordinator::mark_dirty,
+                        );
                     }
                 }
             });

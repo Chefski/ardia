@@ -389,6 +389,26 @@ impl Tx<'_> {
             let _ = self.edit_tab(&tab, Topics::TABS, false, |t| t.zoom = now);
         }
         let follows = |zoom: f64| (zoom - was).abs() < 1e-3;
+        let parked_follow = self
+            .s
+            .persisted
+            .parked_pins
+            .values()
+            .flat_map(|park| &park.tabs)
+            .any(|parked| follows(parked.snapshot.zoom));
+        if parked_follow {
+            let persisted = Arc::make_mut(&mut self.s.persisted);
+            for parked in persisted
+                .parked_pins
+                .values_mut()
+                .flat_map(|park| &mut park.tabs)
+            {
+                if follows(parked.snapshot.zoom) {
+                    parked.snapshot.zoom = now;
+                }
+            }
+            self.out.changes.note(Topics::PINS, false);
+        }
         if self.s.closed.snapshots().any(|t| follows(t.zoom)) {
             for snapshot in self.closed_mut().snapshots_mut() {
                 if follows(snapshot.zoom) {

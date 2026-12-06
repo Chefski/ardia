@@ -756,6 +756,7 @@ fn the_dock_menus_new_window_opens_in_the_profile_it_names() {
 
 #[test]
 fn a_new_default_page_zoom_reaches_the_engine_and_new_tabs_push_no_stale_zoom() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     let h = Harness::with_engine(|engine| {
         engine.set_service_handler("ac_zoom_default", |_, args| {
             Ok(json!({ "level": args["level"] }))
