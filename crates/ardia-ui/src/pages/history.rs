@@ -447,14 +447,16 @@ impl Ctx {
 
     fn toggle(&self, url: &str, shift: bool, window: &mut Window, cx: &mut App) {
         let focus = self.ui.read(cx).list_focus.clone();
-        if !focus.contains_focused(window, cx) {
-            window.focus(&focus, cx);
-        }
-        self.ui.update(cx, |ui, cx| {
+        let emptied = self.ui.update(cx, |ui, cx| {
             let next = toggled_row(&ui.layout.rows, &ui.selection, url, shift);
+            let emptied = next.selected.is_empty();
             ui.set_selection(next);
             cx.notify();
+            emptied
         });
+        if emptied || !focus.contains_focused(window, cx) {
+            window.focus(&focus, cx);
+        }
     }
 
     fn open(&self, url: &str, mode: OpenMode) {

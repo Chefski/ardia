@@ -3271,7 +3271,12 @@ impl BrowserWindowView {
         self.run_command(&action.id, window, cx);
     }
 
-    fn dismiss_close_prompt_first(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
+    fn close_prompt_takes_escape_first<A>(
+        &mut self,
+        _: &A,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.confirm_close {
             return;
         }
@@ -5023,7 +5028,10 @@ impl BrowserWindowView {
             }))
             .on_action(cx.listener(Self::on_run_command))
             .on_action(cx.listener(Self::on_reserved_command))
-            .capture_action(cx.listener(Self::dismiss_close_prompt_first))
+            .capture_action(cx.listener(Self::close_prompt_takes_escape_first::<Dismiss>))
+            .capture_action(cx.listener(
+                Self::close_prompt_takes_escape_first::<crate::primitives::text_input::Cancel>,
+            ))
             .on_action(cx.listener(Self::on_dismiss))
             .when(!browser.profile_id.is_incognito(), |this| {
                 let emit = self.emit.clone();
