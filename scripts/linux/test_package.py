@@ -230,7 +230,7 @@ class LinuxGpuiPackageTests(unittest.TestCase):
     def test_the_rpm_requires_the_gpu_libraries_and_recommends_mesa_drivers(self):
         for library in ('libEGL.so.1()(64bit)', 'libGL.so.1()(64bit)'):
             self.assertIn(library, linux_formats.RPM_REQUIRES)
-        for driver in ('mesa-dri-drivers', 'mesa-vulkan-drivers'):
+        for driver in ('(Mesa-dri or mesa-dri-drivers)', '(libvulkan_lvp or mesa-vulkan-drivers)'):
             self.assertIn(driver, linux_formats.RPM_RECOMMENDS)
 
 

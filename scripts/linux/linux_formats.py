@@ -163,7 +163,7 @@ BROWSER_ALTERNATIVES = ('x-www-browser', 'gnome-www-browser')
 RPM_GPU_LOADED_AT_RUNTIME = ('libEGL.so.1()(64bit)', 'libGL.so.1()(64bit)')
 RPM_REQUIRES = ('libgtk-3.so.0()(64bit)', 'libsecret-1.so.0()(64bit)', *RPM_GPU_LOADED_AT_RUNTIME, 'liberation-fonts', 'xdg-utils',
                 '(curl or curl-minimal)', 'openssl', 'ca-certificates')
-RPM_RECOMMENDS = ('polkit', '/usr/bin/pkexec', 'mesa-dri-drivers', 'mesa-vulkan-drivers')
+RPM_RECOMMENDS = ('polkit', '/usr/bin/pkexec', '(Mesa-dri or mesa-dri-drivers)', '(libvulkan_lvp or mesa-vulkan-drivers)')
 PLUGIN_LAUNCHER = 'ardia-plugin-launcher'
 PLUGIN_SANDBOX_PACKAGE = 'bubblewrap'
 RPM_SHARED_FOLDERS = ('/usr/share/polkit-1', '/usr/share/polkit-1/actions', '/usr/share/icons/hicolor', '/usr/share/icons/hicolor/256x256',

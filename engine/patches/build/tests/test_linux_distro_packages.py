@@ -168,7 +168,7 @@ class RpmTests(unittest.TestCase):
         for name in ('libgtk-3.so.0()(64bit)', 'libsecret-1.so.0()(64bit)', 'libEGL.so.1()(64bit)', 'libGL.so.1()(64bit)', 'xdg-utils',
                      '(curl or curl-minimal)', 'openssl'):
             self.assertIn(f'Requires: {name}\n', spec)
-        for name in ('/usr/bin/pkexec', 'mesa-dri-drivers', 'mesa-vulkan-drivers'):
+        for name in ('/usr/bin/pkexec', '(Mesa-dri or mesa-dri-drivers)', '(libvulkan_lvp or mesa-vulkan-drivers)'):
             self.assertIn(f'Recommends: {name}\n', spec)
         files = spec[spec.index('%files'):spec.index('%changelog')]
         for owned in ('/usr/lib/ardia\n', '/usr/bin/ardia\n', '%dir /usr/share/polkit-1/actions\n', '/usr/share/licenses/ardia\n',
