@@ -155,8 +155,10 @@ fn the_hover_card_fades_in_and_out_as_one_layer(cx: &mut TestAppContext) {
 #[derive(Debug)]
 struct CardGlass {
     native: Vec<f32>,
-    erased_in_group: usize,
-    painted_in_group: usize,
+    shown: Vec<f32>,
+    backings: Vec<Option<gpui::Rgba>>,
+    plate: Option<gpui::Rgba>,
+    on_tiles: usize,
 }
 
 fn card_glass(browser: &Browser, cx: &mut TestAppContext, card: Bounds<Pixels>) -> CardGlass {
@@ -172,26 +174,55 @@ fn card_glass(browser: &Browser, cx: &mut TestAppContext, card: Bounds<Pixels>) 
             .groups
             .iter()
             .find(|group| encloses(group.bounds, scale, card));
+        let plate = match group {
+            Some(group) => plate_color(&group.content.borrow(), scale, card),
+            None => plate_color(scene, scale, card),
+        };
+        let tiles = scene
+            .liquid_glass_regions
+            .iter()
+            .filter(|region| on_card(region.bounds))
+            .collect::<Vec<_>>();
         CardGlass {
-            native: scene
-                .liquid_glass_regions
+            native: tiles.iter().map(|region| region.alpha).collect(),
+            shown: tiles
                 .iter()
-                .filter(|region| on_card(region.bounds))
+                .filter(|region| scene.lifted_glass_backing(region.id).is_some())
                 .map(|region| region.alpha)
                 .collect(),
-            erased_in_group: group.map_or(0, |group| group.content.borrow().native_views.len()),
-            painted_in_group: group.map_or(0, |group| {
-                group
-                    .content
-                    .borrow()
-                    .quads
+            backings: tiles
+                .iter()
+                .map(|region| scene.glass_backing(region).map(|(color, _)| color))
+                .collect(),
+            plate,
+            on_tiles: {
+                let content = group.map(|group| group.content.borrow());
+                let quads = content
+                    .as_ref()
+                    .map_or(&scene.quads, |content| &content.quads);
+                quads
                     .iter()
-                    .filter(|quad| on_card(quad.bounds))
+                    .filter(|quad| quad.background.as_solid().is_some_and(|fill| fill.a > 0.0))
+                    .filter(|quad| {
+                        tiles
+                            .iter()
+                            .any(|tile| encloses(tile.bounds, 1.0, pixel_bounds(quad.bounds)))
+                    })
                     .count()
-            }),
+            },
         }
     })
     .expect("the window is open")
+}
+
+fn plate_color(scene: &gpui::Scene, scale: f32, card: Bounds<Pixels>) -> Option<gpui::Rgba> {
+    scene
+        .quads
+        .iter()
+        .filter(|quad| same_frame(quad.bounds, scale, card))
+        .filter_map(|quad| quad.background.as_solid())
+        .find(|fill| fill.a >= 1.0)
+        .map(gpui::Rgba::from)
 }
 
 fn card_scaled(card: Bounds<Pixels>, scale: f32) -> Bounds<ScaledPixels> {
@@ -205,8 +236,35 @@ fn pixel_bounds(bounds: Bounds<ScaledPixels>) -> Bounds<Pixels> {
     }
 }
 
+fn same_color(a: gpui::Rgba, b: gpui::Rgba) -> bool {
+    (a.r - b.r).abs() < 1e-3 && (a.g - b.g).abs() < 1e-3 && (a.b - b.b).abs() < 1e-3
+}
+
+fn assert_backed_native_tiles(glass: &CardGlass, rest: &CardGlass, phase: &str) {
+    let tiles = rest.native.len();
+    assert_eq!(
+        glass.native.len(),
+        tiles,
+        "{phase}: every action tile stays native glass: {glass:?}"
+    );
+    let plate = glass
+        .plate
+        .unwrap_or_else(|| panic!("{phase}: the card has an opaque plate: {glass:?}"));
+    assert!(
+        glass
+            .backings
+            .iter()
+            .all(|backing| backing.is_some_and(|color| same_color(color, plate))),
+        "{phase}: each tile refracts the card's own plate, never the page: {glass:?}"
+    );
+    assert_eq!(
+        glass.on_tiles, rest.on_tiles,
+        "{phase}: no frost stands in for a tile inside the card: {glass:?}"
+    );
+}
+
 #[gpui::test]
-fn the_hover_cards_tiles_are_native_glass_at_rest_and_frost_while_the_card_fades(
+fn the_hover_cards_tiles_stay_native_glass_on_the_card_through_the_whole_fade(
     cx: &mut TestAppContext,
 ) {
     let browser = Browser::open(cx);
@@ -243,31 +301,85 @@ fn the_hover_cards_tiles_are_native_glass_at_rest_and_frost_while_the_card_fades
         }
         assert!(waited < 2000, "the card shows once the pointer rests");
     };
-    step(cx, &browser, 30);
-    let fading = card_glass(&browser, cx, card);
+    let mut fading_in = Vec::new();
+    for _ in 0..12 {
+        step(cx, &browser, 15);
+        let glass = card_glass(&browser, cx, card);
+        let paint = card_paint(&browser, cx, card);
+        if paint.group_alpha.is_none() {
+            break;
+        }
+        fading_in.push(glass);
+    }
     step(cx, &browser, 400);
     let rest = card_glass(&browser, cx, card);
     let strength = crate::primitives::glass::CONTROL_GLASS_STRENGTH;
-    assert!(
-        rest.native.len() >= 2,
-        "each action tile is native glass: {rest:?}"
-    );
+    let tiles = rest.native.len();
+    assert!(tiles >= 2, "each action tile is native glass: {rest:?}");
     assert!(
         rest.native
             .iter()
             .all(|alpha| (alpha - strength).abs() < 1e-5),
         "{rest:?}"
     );
+    assert_backed_native_tiles(&rest, &rest, "rest");
     assert!(
-        fading.native.is_empty(),
-        "a tile lifted out of the fading card would refract the page instead of the card: {fading:?}"
+        fading_in.len() >= 3,
+        "the fade in spans several frames: {fading_in:?}"
     );
-    assert_eq!(
-        fading.erased_in_group, 0,
-        "nothing erases the card fill under a tile mid-fade: {fading:?}"
+    let mut last_shown = 0.0;
+    for glass in &fading_in {
+        assert_backed_native_tiles(glass, &rest, "fade in");
+        let shown = glass.shown[0];
+        assert!(
+            shown > 0.0 && shown < 1.0 && shown >= last_shown,
+            "fade in: the native tiles brighten with the card: {fading_in:?}"
+        );
+        last_shown = shown;
+    }
+
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(
+        point(card.right() + px(40.), card.bottom() + px(120.)),
+        None,
+        Modifiers::none(),
+    );
+    visual.run_until_parked();
+    let mut fading_out = Vec::new();
+    let mut waited = 0;
+    loop {
+        step(cx, &browser, 15);
+        waited += 15;
+        let paint = card_paint(&browser, cx, card);
+        if paint.group_alpha.is_some() {
+            fading_out.push(card_glass(&browser, cx, card));
+        } else if !fading_out.is_empty() {
+            break;
+        }
+        assert!(waited < 1500, "the card leaves once the pointer is gone");
+    }
+    let mut last_shown = 1.0;
+    for glass in fading_out.iter().filter(|glass| !glass.native.is_empty()) {
+        assert_backed_native_tiles(glass, &rest, "fade out");
+        let shown = glass.shown[0];
+        assert!(
+            shown > 0.0 && shown <= last_shown,
+            "fade out: the native tiles dim with the card: {fading_out:?}"
+        );
+        last_shown = shown;
+    }
+    assert!(
+        fading_out
+            .iter()
+            .filter(|glass| !glass.native.is_empty())
+            .count()
+            >= 2,
+        "fade out: the tiles leave as native glass: {fading_out:?}"
     );
     assert!(
-        fading.painted_in_group > rest.native.len(),
-        "the tiles are frost painted inside the card's group: {fading:?}"
+        fading_out
+            .iter()
+            .all(|glass| glass.on_tiles == rest.on_tiles),
+        "fade out: no frame swaps a tile to frost: {fading_out:?}"
     );
 }

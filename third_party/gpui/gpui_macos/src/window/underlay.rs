@@ -135,9 +135,7 @@ impl<'a> Underlay<'a> {
         regions
             .iter()
             .filter_map(|region| {
-                let (color, under) = self
-                    .scene
-                    .paint_beneath(region.order, region.visible_bounds())?;
+                let (color, under) = self.scene.glass_backing(region)?;
                 Some((region.id, color, under))
             })
             .collect()

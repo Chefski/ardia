@@ -953,7 +953,7 @@ mod tests {
     }
 
     #[crate::test]
-    fn a_glass_on_a_card_fading_as_one_group_is_frost_until_the_card_settles(
+    fn a_glass_on_a_card_fading_as_one_group_stays_native_from_the_first_frame(
         cx: &mut TestAppContext,
     ) {
         let tiles = [glass_at(1, 20., 180., 0.5), glass_at(2, 200., 380., 1.)];
@@ -967,19 +967,20 @@ mod tests {
                 });
             }
         };
-        let fading = faded_card(cx, card(0.5));
-        assert!(fading.native.is_empty(), "{:?}", fading.native);
-        for tile in &tiles {
-            assert!(
-                fading.frosted(tile),
-                "glass {:?} is painted as frost inside the fading card: {:?}",
-                tile.id,
-                fading.group_quads
-            );
+        for opacity in [0.05, 0.5, 0.95, 1.] {
+            let faded = faded_card(cx, card(opacity));
+            let mut native = faded.native.clone();
+            native.sort();
+            assert_eq!(native, [1, 2], "at {opacity}");
+            for tile in &tiles {
+                assert!(
+                    !faded.frosted(tile),
+                    "glass {:?} never turns to frost at {opacity}: {:?}",
+                    tile.id,
+                    faded.group_quads
+                );
+            }
         }
-        let mut settled = faded_card(cx, card(1.)).native;
-        settled.sort();
-        assert_eq!(settled, [1, 2]);
     }
 
     struct ImplicitPanes {
@@ -998,7 +999,7 @@ mod tests {
                                 origin: point(px(0.), px(0.)),
                                 size: size(px(200.), px(100.)),
                             },
-                            rgb(0x262626),
+                            crate::rgba(0x26262680),
                         ));
                         for (left, right) in [(20., 180.), (220., 380.)] {
                             window.paint_liquid_glass(PaintLiquidGlass {
@@ -1062,7 +1063,7 @@ mod tests {
                         origin: point(px(0.), px(0.)),
                         size: size(px(400.), px(400.)),
                     },
-                    rgb(0x262626),
+                    crate::rgba(0x26262680),
                 ));
                 window.with_transform(
                     point(px(100.), px(100.)),
@@ -1094,7 +1095,7 @@ mod tests {
                         origin: point(px(0.), px(0.)),
                         size: size(px(400.), px(400.)),
                     },
-                    rgb(0x262626),
+                    crate::rgba(0x26262680),
                 ));
                 window.with_transform(
                     point(px(100.), px(100.)),

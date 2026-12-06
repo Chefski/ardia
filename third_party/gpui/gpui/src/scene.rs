@@ -19,7 +19,7 @@ mod paint_effects;
 mod underlay;
 mod visual_effect;
 
-pub use group::{CompositedGroup, PaintGroup, SceneBatch};
+pub use group::{CompositedGroup, LiftedGlassBacking, PaintGroup, SceneBatch};
 pub use paint_effects::{FadeEdge, FadeMask};
 pub(crate) use paint_effects::{FadeRamp, PaintTransform};
 
@@ -106,6 +106,7 @@ pub struct Scene {
     open_groups: Vec<group::OpenGroup>,
     adopted_native_views: Vec<PaintNativeView>,
     pub native_holes: Vec<(DrawOrder, Bounds<ScaledPixels>)>,
+    pub lifted_glass_backings: Vec<LiftedGlassBacking>,
     attached_in_order: Vec<PaintNativeView>,
     animations: Vec<SpriteAnimation>,
     paint_transform: Option<PaintTransform>,
@@ -138,6 +139,7 @@ impl Scene {
         self.open_groups.clear();
         self.adopted_native_views.clear();
         self.native_holes.clear();
+        self.lifted_glass_backings.clear();
         self.attached_in_order.clear();
         self.animations.clear();
         self.paint_transform = None;
@@ -485,9 +487,14 @@ impl Scene {
         if !self.open_groups.is_empty() {
             let visible = region.visible_bounds();
             let frost = group_frost.as_ref().or(fallback.as_ref());
-            let beneath = self
-                .frost_over_group_paint(&underlay::GlassShape::of(&region), frost)
-                .or_else(|| self.fallback_beneath_group(region.alpha, visible, fallback.as_ref()));
+            let beneath = if self.backs_glass_in_open_group(visible) {
+                None
+            } else {
+                self.frost_over_group_paint(&underlay::GlassShape::of(&region), frost)
+                    .or_else(|| {
+                        self.fallback_beneath_group(region.alpha, visible, fallback.as_ref())
+                    })
+            };
             self.insert_native_into_group(beneath, |scene| {
                 scene.insert_liquid_glass_or(region, None, None)
             });
@@ -572,6 +579,11 @@ impl Scene {
             PrimitiveKind::NativeView,
             PrimitiveKind::Surface,
         );
+        self.cut_out_liquid_glass(&region);
+        self.liquid_glass_regions.push(region);
+    }
+
+    fn cut_out_liquid_glass(&mut self, region: &LiquidGlassRegion) {
         let content_mask = ContentMask {
             bounds: region.content_mask,
         };
@@ -591,7 +603,6 @@ impl Scene {
                 ));
             }
         }
-        self.liquid_glass_regions.push(region);
     }
 
     pub fn attached_native_views(&self) -> impl DoubleEndedIterator<Item = &PaintNativeView> {
