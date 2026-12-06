@@ -2399,7 +2399,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
-    fn a_link_waiting_on_a_hook_stays_incognito_after_its_window_closes(on: &str, connection: u64) {
+    fn a_link_waiting_on_a_hook_stays_incognito_after_its_window_closes(
+        on: &str,
+        no_opinion: Value,
+        connection: u64,
+    ) {
         use ardia_state::actions::Action;
         use ardia_state::windows::WindowKind;
         let _scope = crate::control_scope::ControlScope::isolated();
@@ -2435,7 +2439,7 @@ mod tests {
         }
         crate::control_decide::answer(
             connection,
-            &json!({"decide": decide["decide"], "answer": {}}),
+            &json!({"decide": decide["decide"], "answer": no_opinion}),
         )
         .expect("answered");
         let _ = wait_for(&buffer, &app, |_| false);
@@ -2463,12 +2467,20 @@ mod tests {
 
     #[test]
     fn a_link_waiting_on_tab_opening_stays_incognito_after_its_window_closes() {
-        a_link_waiting_on_a_hook_stays_incognito_after_its_window_closes("tab.opening", 4_122_011);
+        a_link_waiting_on_a_hook_stays_incognito_after_its_window_closes(
+            "tab.opening",
+            json!({}),
+            4_122_011,
+        );
     }
 
     #[test]
     fn a_link_waiting_on_link_opening_stays_incognito_after_its_window_closes() {
-        a_link_waiting_on_a_hook_stays_incognito_after_its_window_closes("link.opening", 4_122_012);
+        a_link_waiting_on_a_hook_stays_incognito_after_its_window_closes(
+            "link.opening",
+            Value::Null,
+            4_122_012,
+        );
     }
 
     #[test]
