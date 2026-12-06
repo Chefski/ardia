@@ -2441,6 +2441,7 @@ impl AppCoordinator {
             crate::link_sources::note(dir, &source);
         }
         let return_to = crate::little_handoff::app_for_link(source.bundle_id.as_deref());
+        let front_incognito = crate::links::front_incognito(&state);
         drop(state);
         let ask = crate::control_decide::OpeningAsk {
             url: url.clone(),
@@ -2473,7 +2474,7 @@ impl AppCoordinator {
                     })),
                 );
             }
-            me.route_external_link(url, source, batch, return_to);
+            me.route_external_link(url, source, batch, return_to, front_incognito);
         });
         true
     }
@@ -2484,13 +2485,14 @@ impl AppCoordinator {
         source: ardia_state::air_traffic::LinkSource,
         batch: Batch,
         return_to: Option<crate::little_handoff::LinkReturn>,
+        front_incognito: Option<crate::links::FrontIncognito>,
     ) {
         let state = self.store.snapshot();
         if matches!(
             state.route_link(&url, &source).by,
             Some(ardia_state::air_traffic::RoutedBy::Rule(_))
         ) {
-            let plan = plan_link(&state, &url, &source, batch);
+            let plan = plan_link(&state, &url, &source, batch, None);
             return self.settle_planned_link(url, plan, batch, return_to);
         }
         let routed_source = source.clone();
@@ -2508,7 +2510,7 @@ impl AppCoordinator {
                 }) => {
                     crate::control_decide::plan_routed(&state, profile, open, window, &url, batch)
                 }
-                None => plan_link(&state, &url, &source, batch),
+                None => plan_link(&state, &url, &source, batch, front_incognito.as_ref()),
             };
             me.settle_planned_link(url, plan, batch, return_to);
         });
@@ -2540,7 +2542,10 @@ impl AppCoordinator {
         opened: &crate::links::BatchOpened,
     ) {
         let state = self.store.snapshot();
-        let plan = crate::links::revalidated(&state, plan);
+        let Some(plan) = crate::links::revalidated(&state, plan) else {
+            log::info!("dropped a link for a private window whose profile is gone");
+            return;
+        };
         match plan {
             LinkPlan::NewTab {
                 window,

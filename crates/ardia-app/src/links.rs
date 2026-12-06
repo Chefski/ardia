@@ -86,27 +86,42 @@ impl LinkBatches {
     }
 }
 
-fn front_incognito_window(state: &BrowserState) -> Option<&ardia_state::windows::BrowserWindow> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrontIncognito {
+    pub window: WindowId,
+    pub profile: ProfileId,
+}
+
+pub fn front_incognito(state: &BrowserState) -> Option<FrontIncognito> {
     state
         .focus_order
         .iter()
         .filter_map(|id| state.windows.get(id))
         .find(|w| w.kind.shows_sidebar())
         .filter(|w| w.kind == WindowKind::Incognito && w.profile_id.is_incognito())
-        .map(|w| &**w)
+        .map(|w| FrontIncognito {
+            window: w.id.clone(),
+            profile: w.profile_id.clone(),
+        })
 }
 
-pub fn plan_link(state: &BrowserState, url: &str, source: &LinkSource, batch: Batch) -> LinkPlan {
+pub fn plan_link(
+    state: &BrowserState,
+    url: &str,
+    source: &LinkSource,
+    batch: Batch,
+    front_incognito: Option<&FrontIncognito>,
+) -> LinkPlan {
     let mut decision = state.route_link(url, source);
     let by_rule = matches!(
         decision.by,
         Some(ardia_state::air_traffic::RoutedBy::Rule(_))
     );
-    if !by_rule && let Some(private) = front_incognito_window(state) {
+    if !by_rule && let Some(private) = front_incognito {
         ardia_telemetry::counts::count("external_links_front_incognito");
         return LinkPlan::NewTab {
-            window: private.id.clone(),
-            profile: private.profile_id.clone(),
+            window: private.window.clone(),
+            profile: private.profile.clone(),
             group: None,
         };
     }
@@ -177,7 +192,7 @@ pub fn plan_link(state: &BrowserState, url: &str, source: &LinkSource, batch: Ba
     }
 }
 
-pub fn revalidated(state: &BrowserState, plan: LinkPlan) -> LinkPlan {
+pub fn revalidated(state: &BrowserState, plan: LinkPlan) -> Option<LinkPlan> {
     let known = |profile: ProfileId| {
         if state.profile(profile.as_str()).is_some() {
             profile
@@ -194,16 +209,20 @@ pub fn revalidated(state: &BrowserState, plan: LinkPlan) -> LinkPlan {
                 .get(&window)
                 .is_some_and(|w| w.kind == WindowKind::Incognito && w.profile_id == profile);
             if still_open {
-                return LinkPlan::NewTab {
+                return Some(LinkPlan::NewTab {
                     window,
                     profile,
                     group: None,
-                };
+                });
             }
-            LinkPlan::NewWindow {
-                kind: WindowKind::Incognito,
-                profile: known(profile.incognito_original()),
-            }
+            let original = profile.incognito_original();
+            state
+                .profiles
+                .contains_key(&original)
+                .then_some(LinkPlan::NewWindow {
+                    kind: WindowKind::Incognito,
+                    profile: original,
+                })
         }
         LinkPlan::NewTab {
             window,
@@ -222,13 +241,13 @@ pub fn revalidated(state: &BrowserState, plan: LinkPlan) -> LinkPlan {
                         .get(g)
                         .is_some_and(|g| g.window_id == window && g.profile_id == profile)
                 });
-                return LinkPlan::NewTab {
+                return Some(LinkPlan::NewTab {
                     window,
                     profile,
                     group,
-                };
+                });
             }
-            match state.main_window_for(Some(&profile)) {
+            Some(match state.main_window_for(Some(&profile)) {
                 Some(window) => LinkPlan::NewTab {
                     window: window.clone(),
                     profile,
@@ -238,12 +257,22 @@ pub fn revalidated(state: &BrowserState, plan: LinkPlan) -> LinkPlan {
                     kind: WindowKind::Main,
                     profile,
                 },
-            }
+            })
         }
-        LinkPlan::NewWindow { kind, profile } => LinkPlan::NewWindow {
+        LinkPlan::NewWindow {
+            kind: WindowKind::Incognito,
+            profile,
+        } => state
+            .profiles
+            .contains_key(&profile)
+            .then_some(LinkPlan::NewWindow {
+                kind: WindowKind::Incognito,
+                profile,
+            }),
+        LinkPlan::NewWindow { kind, profile } => Some(LinkPlan::NewWindow {
             kind,
             profile: known(profile),
-        },
+        }),
     }
 }
 
@@ -381,6 +410,10 @@ mod tests {
 
     fn state() -> BrowserState {
         BrowserState::from_session(SessionData::fresh(LoadOptions::default()), 1)
+    }
+
+    fn plan_link(state: &BrowserState, url: &str, source: &LinkSource, batch: Batch) -> LinkPlan {
+        super::plan_link(state, url, source, batch, front_incognito(state).as_ref())
     }
 
     fn links_in_main_window(state: &mut BrowserState) {
@@ -772,14 +805,69 @@ mod tests {
                 group: None
             }
         );
-        assert_eq!(revalidated(&s, plan.clone()), plan);
+        assert_eq!(revalidated(&s, plan.clone()), Some(plan.clone()));
         act(&mut s, Action::CloseWindow { window: private });
         assert_eq!(
             revalidated(&s, plan),
-            LinkPlan::NewWindow {
+            Some(LinkPlan::NewWindow {
                 kind: WindowKind::Incognito,
                 profile: private_profile.incognito_original()
-            }
+            })
+        );
+    }
+
+    #[test]
+    fn a_link_for_an_incognito_window_whose_profile_was_deleted_is_dropped() {
+        let mut s = state();
+        open_window(&mut s, WindowKind::Main);
+        let work = ProfileId::new("work");
+        act(
+            &mut s,
+            Action::CreateProfileAs {
+                id: work.clone(),
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            },
+        );
+        let private = s
+            .apply(
+                Action::OpenWindow {
+                    kind: WindowKind::Incognito,
+                    profile: Some(work.clone()),
+                    url: None,
+                    frame: None,
+                },
+                2,
+                &IdGen::with_launch("links-work"),
+            )
+            .unwrap()
+            .window
+            .unwrap();
+        let private_profile = s.windows[&private].profile_id.clone();
+        assert_eq!(private_profile.incognito_original(), work);
+        let plan = plan_link(
+            &s,
+            "https://private.example",
+            &LinkSource::default(),
+            Batch::SINGLE,
+        );
+        act(&mut s, Action::DeleteProfile { profile: work });
+        assert!(!s.windows.contains_key(&private));
+        assert_eq!(
+            revalidated(&s, plan),
+            None,
+            "the link never moves into another profile's Incognito session"
+        );
+        assert_eq!(
+            revalidated(
+                &s,
+                LinkPlan::NewWindow {
+                    kind: WindowKind::Incognito,
+                    profile: private_profile.incognito_original()
+                }
+            ),
+            None
         );
     }
 

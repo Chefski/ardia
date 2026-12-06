@@ -2399,6 +2399,78 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    fn a_link_waiting_on_a_hook_stays_incognito_after_its_window_closes(on: &str, connection: u64) {
+        use ardia_state::actions::Action;
+        use ardia_state::windows::WindowKind;
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let hooks = json!({"hooks": [
+            {"name": "Ask", "on": on, "match": ["*://private.test/*"], "run": ["/bin/cat"]}
+        ]});
+        let (app, buffer, data) = hooked_app(&format!("private-{on}"), &hooks, connection);
+        let private = app
+            .dispatch_action(Action::OpenWindow {
+                kind: WindowKind::Incognito,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .expect("private window")
+            .window
+            .expect("window id");
+        app.open_url("https://private.test/page");
+        let lines = wait_for(&buffer, &app, |l| {
+            l.iter().any(|v| v.get("decide").is_some())
+        });
+        let decide = lines
+            .iter()
+            .find(|v| v.get("decide").is_some())
+            .cloned()
+            .expect("asked");
+        app.dispatch_action(Action::CloseWindow { window: private })
+            .expect("closed");
+        for _ in 0..8 {
+            if app.pump().rounds == 0 {
+                break;
+            }
+        }
+        crate::control_decide::answer(
+            connection,
+            &json!({"decide": decide["decide"], "answer": {}}),
+        )
+        .expect("answered");
+        let _ = wait_for(&buffer, &app, |_| false);
+        let state = app.store().snapshot();
+        let opened: Vec<_> = state
+            .tabs
+            .values()
+            .filter(|t| t.url == "https://private.test/page")
+            .collect();
+        assert_eq!(opened.len(), 1, "{on}");
+        let tab = opened[0];
+        assert_eq!(
+            state.windows[&tab.window_id].kind,
+            WindowKind::Incognito,
+            "{on}"
+        );
+        assert_eq!(
+            tab.profile_id.incognito_original(),
+            ardia_state::ProfileId::default_profile(),
+            "{on}"
+        );
+        assert_eq!(little_ardia_windows(&app), 0, "{on}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_link_waiting_on_tab_opening_stays_incognito_after_its_window_closes() {
+        a_link_waiting_on_a_hook_stays_incognito_after_its_window_closes("tab.opening", 4_122_011);
+    }
+
+    #[test]
+    fn a_link_waiting_on_link_opening_stays_incognito_after_its_window_closes() {
+        a_link_waiting_on_a_hook_stays_incognito_after_its_window_closes("link.opening", 4_122_012);
+    }
+
     #[test]
     fn a_batch_waiting_on_a_hook_still_opens_in_its_order() {
         let _scope = crate::control_scope::ControlScope::isolated();
