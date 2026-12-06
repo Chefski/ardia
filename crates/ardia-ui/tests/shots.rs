@@ -706,6 +706,40 @@ mod mac {
         drive(&mut shot, "top-app-split", steps, width, height);
     }
 
+    fn film_a_top_app_held_on_a_sidebar_tab() {
+        let mut tabs: Vec<TabId> = Vec::new();
+        let mut shot = Shot::open(|host, window| {
+            tabs = titled_tabs(host, window, 4);
+            host.dispatch(Action::UpdateSettings {
+                patch: SettingsPatch::new().set("tabHold", "split"),
+                from_sync: false,
+            });
+        });
+        shot.act(Action::SetPin {
+            tab: tabs[0].clone(),
+            pin: Some(ardia_state::model::TabPin::TILE),
+        });
+        shot.act(Action::ActivateTab {
+            tab: tabs[2].clone(),
+        });
+        let tile = bounds_of(&mut shot, &format!("tile:{}", tabs[0].as_str())).center();
+        let (top, left, width) = placed(&mut shot, tabs[2].as_str());
+        let height = ardia_theme::layout::sidebar::row_height();
+        let right = gpui::point(gpui::px(left + width * 0.75), gpui::px(top + height / 2.0));
+        let lifted = nudge(tile, 0.0, 12.0);
+        let mut steps = vec![Step::Down(tile), Step::Move(lifted)];
+        steps.extend(path(lifted, right, 12));
+        steps.push(Step::Wait(24));
+        steps.push(Step::Move(nudge(right, 1.0, 0.0)));
+        steps.push(Step::Wait(4));
+        steps.push(Step::Up(nudge(right, 1.0, 0.0)));
+        steps.push(Step::Wait(30));
+        let page = bounds_of(&mut shot, "page");
+        let width = f32::from(page.origin.x + page.size.width) as u32;
+        let height = f32::from(page.origin.y + page.size.height) as u32;
+        drive(&mut shot, "top-app-sidebar-split", steps, width, height);
+    }
+
     fn film_a_pinned_folder_opening() {
         let mut tabs: Vec<TabId> = Vec::new();
         let mut shot = Shot::open(|host, window| tabs = titled_tabs(host, window, 6));
@@ -1033,6 +1067,10 @@ mod mac {
             ("tab-switcher-split", shoot_the_tab_switcher_over_a_split),
             ("pinned-folder-open", film_a_pinned_folder_opening),
             ("top-app-split", film_a_top_app_dragged_into_split_view),
+            (
+                "top-app-sidebar-split",
+                film_a_top_app_held_on_a_sidebar_tab,
+            ),
             ("nested-group", shoot_grouping_across_a_nested_group),
             (
                 "selected-row-dark-green",

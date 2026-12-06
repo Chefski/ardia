@@ -1146,10 +1146,13 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
                 inside.then(|| DropSpot::Pane(pane.split.clone(), pane.index_at(x - f.left)))
             });
             let home_page = s.page.as_ref().is_none_or(|p| Some(p) == s.home.as_ref());
-            let holds = s.kind == Some(DragKind::Row)
+            let lone_top_app = s.kind == Some(DragKind::Tile) && s.folder.is_none();
+            let holds = (s.kind == Some(DragKind::Row) || lone_top_app)
                 && s.edge.is_none()
                 && capsule.is_none()
-                && (source.as_ref().is_some_and(|f| f.splits) || (s.pane.is_some() && home_page));
+                && (lone_top_app
+                    || source.as_ref().is_some_and(|f| f.splits)
+                    || (s.pane.is_some() && home_page));
             let split_ready = s.moving.len() < 2 && !drags_split(s);
             let splits = holds && (s.hold_groups || split_ready);
             let two_stage = s.hold_groups && split_ready;

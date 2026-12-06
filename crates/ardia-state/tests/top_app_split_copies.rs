@@ -2,8 +2,9 @@ mod common;
 
 use ardia_state::TabId;
 use ardia_state::WindowId;
-use ardia_state::actions::Action;
+use ardia_state::actions::{Action, PageUpdate};
 use ardia_state::model::TabPin;
+use ardia_state::settings::SettingsPatch;
 use ardia_state::splits::SplitSide;
 use common::{World, check_invariants};
 
@@ -201,4 +202,155 @@ fn a_regular_tab_dropped_into_split_view_still_moves_itself() {
         Some(vec![page, other])
     );
     assert_eq!(w.state.tabs.len(), tabs_before);
+}
+
+fn pin_row(w: &mut World, tab: &TabId) {
+    w.act(Action::SetPin {
+        tab: tab.clone(),
+        pin: Some(TabPin::Row),
+    });
+}
+
+fn visit(w: &mut World, tab: &TabId, url: &str) {
+    w.act(Action::UpdatePage {
+        tab: tab.clone(),
+        update: PageUpdate {
+            url: Some(url.into()),
+            ..PageUpdate::default()
+        },
+    });
+}
+
+fn reopen_at_pinned_url(w: &mut World, on: bool) {
+    w.act(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("pinnedTabsReopenAtPinnedUrl", on),
+        from_sync: false,
+    });
+}
+
+#[test]
+fn a_top_app_beside_a_lone_pinned_row_splits_an_unpinned_copy_like_a_fresh_pane() {
+    let mut w = World::new();
+    let win = w.open();
+    let mail = top_app(&mut w, &win, "https://mail.test/inbox");
+    let row = w.open_tab(&win, "https://row.test/");
+    pin_row(&mut w, &row);
+    w.act(Action::DropIntoSplit {
+        tab: mail.clone(),
+        anchor: row.clone(),
+        side: SplitSide::Right,
+    });
+    let copy = copy_beside(&w, &row, &mail);
+    assert_eq!(w.state.tabs[&copy].pin, None, "the copy stays unpinned");
+    assert_eq!(w.state.tabs[&row].pin, Some(TabPin::Row));
+    assert!(is_tile(&w, &mail));
+    check_invariants(&w.state);
+
+    let mut fresh = World::new();
+    let win = fresh.open();
+    let row = fresh.open_tab(&win, "https://row.test/");
+    pin_row(&mut fresh, &row);
+    fresh.act(Action::ActivateTab { tab: row });
+    fresh.act(Action::OpenSplitPane {
+        window: win.clone(),
+        side: SplitSide::Right,
+        url: Some("https://fresh.test/".into()),
+    });
+    let pane = fresh.active(&win);
+    assert_eq!(
+        fresh.state.tabs[&pane].pin, None,
+        "a fresh pane beside a lone pinned row is unpinned too"
+    );
+}
+
+#[test]
+fn a_top_app_dropped_into_a_pinned_split_joins_its_pinned_lane_like_a_fresh_pane() {
+    let mut w = World::new();
+    let win = w.open();
+    let mail = top_app(&mut w, &win, "https://mail.test/inbox");
+    let a = w.open_tab(&win, "https://a.test/");
+    let b = w.open_tab(&win, "https://b.test/");
+    pin_row(&mut w, &a);
+    pin_row(&mut w, &b);
+    w.act(Action::DropIntoSplit {
+        tab: b.clone(),
+        anchor: a.clone(),
+        side: SplitSide::Right,
+    });
+    assert_eq!(w.state.tabs[&b].pin, Some(TabPin::Row));
+    w.act(Action::DropIntoSplit {
+        tab: mail.clone(),
+        anchor: b,
+        side: SplitSide::Right,
+    });
+    let panes = w.state.split_of(a.as_str()).unwrap().tab_ids();
+    assert_eq!(panes.len(), 3, "{panes:?}");
+    assert!(!panes.contains(&mail));
+    let copy = panes.last().unwrap().clone();
+    assert_eq!(w.state.tabs[&copy].url, "https://mail.test/inbox");
+    assert_eq!(
+        w.state.tabs[&copy].pin,
+        Some(TabPin::Row),
+        "the copy joins the pinned split's lane"
+    );
+    assert!(is_tile(&w, &mail));
+    check_invariants(&w.state);
+}
+
+#[test]
+fn a_loaded_top_app_away_from_home_splits_a_copy_at_its_current_page() {
+    let mut w = World::new();
+    let win = w.open();
+    let mail = top_app(&mut w, &win, "https://mail.test/inbox");
+    visit(&mut w, &mail, "https://mail.test/thread/7");
+    let page = w.open_tab(&win, "https://reading.test/");
+    w.act(Action::DropIntoSplit {
+        tab: mail.clone(),
+        anchor: page.clone(),
+        side: SplitSide::Right,
+    });
+    let copy = copy_beside(&w, &page, &mail);
+    assert_eq!(w.state.tabs[&copy].url, "https://mail.test/thread/7");
+    assert_eq!(
+        w.state.tabs[&mail].pinned_url.as_deref(),
+        Some("https://mail.test/inbox")
+    );
+    check_invariants(&w.state);
+}
+
+#[test]
+fn an_unloaded_top_app_splits_a_copy_where_waking_it_would_land() {
+    for (reopen, expected) in [
+        (true, "https://mail.test/inbox"),
+        (false, "https://mail.test/thread/7"),
+    ] {
+        let mut w = World::new();
+        let win = w.open();
+        reopen_at_pinned_url(&mut w, reopen);
+        let mail = top_app(&mut w, &win, "https://mail.test/inbox");
+        visit(&mut w, &mail, "https://mail.test/thread/7");
+        let page = w.open_tab(&win, "https://reading.test/");
+        w.act(Action::UnloadTopApp { tab: mail.clone() });
+        assert!(!w.state.tabs[&mail].page.has_page());
+        let wakes_at = w.state.tabs[&mail].url.clone();
+        assert_eq!(wakes_at, expected, "reopen at pinned URL: {reopen}");
+        w.act(Action::DropIntoSplit {
+            tab: mail.clone(),
+            anchor: page.clone(),
+            side: SplitSide::Right,
+        });
+        let copy = copy_beside(&w, &page, &mail);
+        assert_eq!(
+            w.state.tabs[&copy].url, expected,
+            "reopen at pinned URL: {reopen}"
+        );
+        assert_eq!(
+            w.state.tabs[&copy].page.navigation(),
+            Some(expected),
+            "reopen at pinned URL: {reopen}"
+        );
+        assert!(!w.state.tabs[&mail].page.has_page());
+        assert_eq!(w.state.tabs[&mail].url, wakes_at);
+        check_invariants(&w.state);
+    }
 }

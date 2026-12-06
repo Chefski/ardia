@@ -880,12 +880,22 @@ impl Tx<'_> {
     }
 
     pub(super) fn duplicate(&mut self, id: &TabId, background: bool) -> Result<TabId, ActionError> {
+        self.duplicate_at(id, background, true)
+    }
+
+    pub(super) fn duplicate_at(
+        &mut self,
+        id: &TabId,
+        background: bool,
+        beside_source: bool,
+    ) -> Result<TabId, ActionError> {
         let tab = self.require_listed_tab(id)?;
         let window = tab.window_id.clone();
         let index = self
             .s
             .windows
             .get(&window)
+            .filter(|_| beside_source)
             .and_then(|w| w.tab_ids.iter().position(|t| t == id))
             .map(|i| i + 1);
         let page_holder = crate::pin_share::holder_of_page(Some(&*tab))

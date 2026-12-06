@@ -725,7 +725,8 @@ impl DropAim<'_> {
                 .layer
                 .is_some_and(|layer| !layer.is_hovered_at(position, window));
         let inside = self.area.contains(x, y) && !in_band && !covered;
-        let rules = drop_rules(self.ctx, self.panes, &drag).filter(|_| inside);
+        let one_tab = crate::sidebar::drag::dragged_folder(self.key).is_none();
+        let rules = drop_rules(self.ctx, self.panes, &drag).filter(|_| inside && one_tab);
         let on_page = rules.is_some();
         let next = rules.and_then(|rules| {
             let current = held.read(cx).target.clone();

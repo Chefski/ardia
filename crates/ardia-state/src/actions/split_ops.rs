@@ -287,18 +287,34 @@ impl Tx<'_> {
             return Err(ActionError::Invalid("this split is full"));
         }
         if leaves_top_apps(&moving, &target) {
-            let copy = self.split_copy_of_top_app(tab)?;
-            return self.drop_into_split(&copy, anchor, side);
+            let joins_lane = self.fresh_pane_joins_lane(&target, existing.as_deref());
+            let copy = self.split_copy_of_top_app(tab, joins_lane)?;
+            return self.dock_in_split(&copy, &target, existing.as_deref(), side, joins_lane);
         }
         if let Some(own) = self.s.split_of(tab.as_str()).cloned() {
             let rest = own.without_panes(&HashSet::from([tab.clone()]));
             self.replace_split(&own.id, Some(rest));
         }
-        if !target.pin.as_ref().is_some_and(TabPin::is_tile) {
-            self.place_beside_panes(&window, tab, anchor);
+        self.dock_in_split(tab, &target, existing.as_deref(), side, true)
+    }
+
+    fn dock_in_split(
+        &mut self,
+        tab: &TabId,
+        target: &Tab,
+        existing: Option<&SplitView>,
+        side: SplitSide,
+        joins_lane: bool,
+    ) -> Result<(), ActionError> {
+        let anchor = &target.id;
+        let window = target.window_id.clone();
+        if joins_lane {
+            if !target.pin.as_ref().is_some_and(TabPin::is_tile) {
+                self.place_beside_panes(&window, tab, anchor);
+            }
+            self.join_lane(anchor, std::slice::from_ref(tab));
         }
-        self.join_lane(anchor, std::slice::from_ref(tab));
-        let view = match &existing {
+        let view = match existing {
             Some(split) => split
                 .inserted(anchor, tab, side)
                 .ok_or(ActionError::Invalid("this split is full"))?,
@@ -315,8 +331,12 @@ impl Tx<'_> {
         Ok(())
     }
 
-    fn split_copy_of_top_app(&mut self, top_app: &TabId) -> Result<TabId, ActionError> {
-        let copy = self.duplicate(top_app, true)?;
+    fn split_copy_of_top_app(
+        &mut self,
+        top_app: &TabId,
+        beside_top_app: bool,
+    ) -> Result<TabId, ActionError> {
+        let copy = self.duplicate_at(top_app, true, beside_top_app)?;
         self.out.counts.push(("split_top_app_copies", 1));
         Ok(copy)
     }
@@ -397,7 +417,7 @@ impl Tx<'_> {
             return Err(ActionError::Invalid("that tab can't take this pane"));
         }
         if leaves_top_apps(&incoming, &held) {
-            let copy = self.split_copy_of_top_app(tab)?;
+            let copy = self.split_copy_of_top_app(tab, false)?;
             self.place_beside_panes(&held.window_id, &copy, pane);
             return self.replace_split_pane(pane, &copy);
         }
