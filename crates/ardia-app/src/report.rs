@@ -135,6 +135,9 @@ impl Uploader<'_> {
             (self.on_state)(state.clone());
             state
         };
+        if (self.cancelled)() {
+            return finish(UploadState::Idle);
+        }
         let mut retries = 0;
         let key = (INGEST_KEY_HEADER, APP_INGEST_KEY.to_owned());
         let mut created = match resume {
@@ -567,19 +570,22 @@ impl ReportHub {
     }
 
     fn close_now(self: &Arc<Self>) {
-        if self.view().upload.busy() {
-            self.cancel_send();
-            self.set(|v| v.upload = UploadState::Idle);
-        }
-        if self.view().sent.is_some() {
-            self.reset();
-            return;
-        }
+        let mut sent = false;
         self.set(|v| {
-            v.window = None;
-            v.attached_open = false;
-            v.preview = false;
+            if v.upload.busy() {
+                self.cancel_send();
+                v.upload = UploadState::Idle;
+            }
+            sent = v.sent.is_some();
+            if !sent {
+                v.window = None;
+                v.attached_open = false;
+                v.preview = false;
+            }
         });
+        if sent {
+            self.reset();
+        }
     }
 
     fn cancel_send(&self) {
@@ -608,7 +614,10 @@ impl ReportHub {
     }
 
     fn files(&self) -> Vec<ReportFile> {
-        let view = self.view();
+        self.files_of(&self.view())
+    }
+
+    fn files_of(&self, view: &ReportView) -> Vec<ReportFile> {
         let mut files = Vec::new();
         let measured = |path: &str, bytes: u64| {
             std::fs::metadata(path)
@@ -1125,14 +1134,18 @@ impl ReportHub {
         let Some(transport) = self.transport.clone() else {
             return;
         };
+        let cancelled = Arc::new(AtomicBool::new(false));
         let mut claimed = None;
-        self.set(|v| claimed = v.claim_send());
-        let Some(failed) = claimed else {
+        self.set(|v| {
+            if let Some(failed) = v.claim_send() {
+                *self.send_cancelled.lock() = Arc::clone(&cancelled);
+                claimed = Some((failed, v.clone()));
+            }
+        });
+        let Some((failed, view)) = claimed else {
             return;
         };
         let before_send = failed.clone();
-        let cancelled = Arc::new(AtomicBool::new(false));
-        *self.send_cancelled.lock() = Arc::clone(&cancelled);
         let consent = crate::counted::token();
         let hub = Arc::clone(self);
         let carried = crate::counted::carried();
@@ -1140,27 +1153,28 @@ impl ReportHub {
             .name("ardia-report".into())
             .spawn(move || {
                 let _counting = carried.enter();
-                let files = hub.files();
+                let is_cancelled = || cancelled.load(Ordering::Acquire);
+                let files = hub.files_of(&view);
                 let restart = restart_reason(&failed, &files);
                 let resume = match (&failed, restart) {
                     (UploadState::Failed { created, .. }, None) => created.clone(),
                     _ => None,
                 };
+                let install = (view.sharing || view.draft.watch)
+                    .then(|| hub.install_id())
+                    .flatten();
                 let id = {
                     let mut identity = hub.identity.lock();
+                    if is_cancelled() {
+                        return;
+                    }
                     if resume.is_none() || identity.is_none() {
-                        let view = hub.view();
-                        let install = (view.sharing || view.draft.watch)
-                            .then(|| hub.install_id())
-                            .flatten();
                         *identity =
                             Some(install.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()));
                     }
                     identity.clone().unwrap_or_default()
                 };
-                let view = hub.view();
                 let payload = build_payload(&view.draft, &hub.context(&view, &id, files.clone()));
-                let is_cancelled = || cancelled.load(Ordering::Acquire);
                 let uploader = Uploader {
                     transport: transport.as_ref(),
                     endpoint: endpoint(),
@@ -1179,13 +1193,37 @@ impl ReportHub {
                 let resumed = resume.is_some();
                 let result = uploader.send(&payload, &files, resume);
                 let days = watch_days(&view.draft, view.sharing);
+                let mut committed = false;
+                if let UploadState::Sent(sent) = &result {
+                    let shown = anonymous_identity(&id);
+                    let report = SentReport {
+                        id: sent.id.clone(),
+                        issue_url: sent.issue_url.clone(),
+                        issue_number: sent.issue_number,
+                        name: sent.name.clone().unwrap_or(shown.name),
+                        colors: shown.colors,
+                        angle: shown.angle,
+                        watch_until: (days > 0).then(|| watch_end_date(now_ms())),
+                        watch_turns_off: !view.sharing,
+                    };
+                    hub.set(|v| {
+                        if !is_cancelled() {
+                            v.upload = result.clone();
+                            v.sent = Some(report);
+                            committed = true;
+                        }
+                    });
+                }
                 if let UploadState::Sent(sent) = &result
+                    && committed
                     && days > 0
                     && let Some(client) = ardia_telemetry::client()
                 {
                     client.start_watch(&sent.id, days);
                 }
-                if let UploadState::Sent(sent) = &result {
+                if let UploadState::Sent(sent) = &result
+                    && committed
+                {
                     let mut props = serde_json::Map::new();
                     props.insert("kind".into(), serde_json::json!(view.draft.kind.value()));
                     props.insert(
@@ -1243,25 +1281,6 @@ impl ReportHub {
                         ),
                         consent.as_ref(),
                     );
-                }
-                if let UploadState::Sent(sent) = &result {
-                    let shown = anonymous_identity(&id);
-                    let report = SentReport {
-                        id: sent.id.clone(),
-                        issue_url: sent.issue_url.clone(),
-                        issue_number: sent.issue_number,
-                        name: sent.name.clone().unwrap_or(shown.name),
-                        colors: shown.colors,
-                        angle: shown.angle,
-                        watch_until: (days > 0).then(|| watch_end_date(now_ms())),
-                        watch_turns_off: !view.sharing,
-                    };
-                    hub.set(|v| {
-                        if !is_cancelled() {
-                            v.upload = result;
-                            v.sent = Some(report);
-                        }
-                    });
                 }
             });
         if let Err(problem) = spawned {
@@ -1752,6 +1771,7 @@ mod tests {
         hub: Arc<ReportHub>,
         stub: Arc<StubTransport>,
         gates: Arc<Vec<Gate>>,
+        torn: Arc<AtomicBool>,
     }
 
     impl Sending {
@@ -1779,7 +1799,23 @@ mod tests {
                 }
             }));
             let hub = ReportHub::new(Some(stub.clone() as Arc<dyn Transport>), None, None, None);
-            Sending { hub, stub, gates }
+            let torn = Arc::new(AtomicBool::new(false));
+            let seen = Arc::clone(&torn);
+            let watched = Arc::downgrade(&hub);
+            hub.subscribe(Arc::new(move || {
+                if let Some(hub) = watched.upgrade() {
+                    let view = hub.view();
+                    if matches!(view.upload, UploadState::Sent(_)) != view.sent.is_some() {
+                        seen.store(true, Ordering::SeqCst);
+                    }
+                }
+            }));
+            Sending {
+                hub,
+                stub,
+                gates,
+                torn,
+            }
         }
 
         fn open_all(&self) {
@@ -1810,6 +1846,10 @@ mod tests {
             let deadline = Instant::now() + SEND_WAIT;
             loop {
                 let view = self.hub.view();
+                assert!(
+                    !self.torn.load(Ordering::SeqCst),
+                    "Sent and its confirmation arrive in one update"
+                );
                 if done(&view) {
                     return view;
                 }
@@ -1817,6 +1857,18 @@ mod tests {
                 assert!(!left.is_zero(), "timed out at {:?}", view.upload);
                 let _ = changed.recv_timeout(left);
             }
+        }
+
+        fn created_bodies(&self) -> Vec<String> {
+            self.stub
+                .calls
+                .lock()
+                .iter()
+                .filter(|(method, url, _, _)| method == "POST" && url.ends_with("/feedback"))
+                .map(|(_, _, _, body)| {
+                    String::from_utf8_lossy(body.as_deref().unwrap_or_default()).into_owned()
+                })
+                .collect()
         }
 
         fn posts(&self, suffix: &str) -> usize {
@@ -1846,9 +1898,9 @@ mod tests {
         sending.hub.command(ReportCommand::Send);
         sending.hub.command(ReportCommand::Send);
         sending.open_all();
-        let view = sending.wait_for(|v| v.sent.is_some());
+        let view = sending.wait_for(|v| matches!(v.upload, UploadState::Sent(_)));
         assert!(
-            matches!(view.upload, UploadState::Sent(_)),
+            view.sent.is_some(),
             "the upload and the confirmation arrive together"
         );
         sending.hub.command(ReportCommand::Send);
@@ -1922,6 +1974,53 @@ mod tests {
         assert_eq!(Sending::sent_id(&view).as_deref(), Some("FB-2"));
         assert_eq!(sending.posts("/feedback"), 2);
         assert_eq!(sending.posts("/complete"), 1, "only the new send uploads");
+    }
+
+    #[test]
+    fn a_delayed_stopped_send_never_posts_the_reopened_draft() {
+        let sending = Sending::new(0);
+        sending.open_all();
+        sending.draft("First report");
+        let parked = sending.hub.identity.lock();
+        sending.hub.command(ReportCommand::Send);
+        sending.hub.command(ReportCommand::Close);
+        sending.draft("Second report");
+        sending.hub.command(ReportCommand::Send);
+        drop(parked);
+        let view = sending.wait_for(|v| matches!(v.upload, UploadState::Sent(_)));
+        assert!(view.sent.is_some());
+        let bodies = sending.created_bodies();
+        assert_eq!(bodies.len(), 1, "the stopped send never posted");
+        assert!(bodies[0].contains("Second report"));
+        let posted: Value = serde_json::from_str(&bodies[0]).expect("a JSON report");
+        assert_eq!(
+            sending.hub.identity.lock().as_deref(),
+            posted.get("install_id").and_then(Value::as_str),
+            "the retry identity belongs to the send that posted"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_upload_makes_no_request() {
+        let stub = StubTransport::new(Box::new(|_, _, _| reply(200, json!({}))));
+        let uploader = Uploader {
+            transport: stub.as_ref(),
+            endpoint: "http://stub/api/feedback".into(),
+            sleep: &|_| {},
+            cancelled: &|| true,
+            on_state: &|_| {},
+        };
+        let resumed = Created {
+            id: "FB-1".into(),
+            token: "tok".into(),
+            ..Created::default()
+        };
+        assert_eq!(uploader.send(&json!({}), &[], None), UploadState::Idle);
+        assert_eq!(
+            uploader.send(&json!({}), &[], Some(resumed)),
+            UploadState::Idle
+        );
+        assert!(stub.calls.lock().is_empty());
     }
 
     type Asked = Arc<Mutex<Vec<(Option<WindowId>, StopSendingAnswer)>>>;
