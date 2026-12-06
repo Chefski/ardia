@@ -374,7 +374,7 @@ pub struct ReportHub {
     transport: Option<Arc<dyn Transport>>,
     store: Option<Arc<BrowserStore>>,
     notify: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
-    cancelled: Arc<AtomicBool>,
+    send_cancelled: Mutex<Arc<AtomicBool>>,
     identity: Mutex<Option<String>>,
     local: Mutex<Option<crate::report_local::Exported>>,
     data_dir: Option<PathBuf>,
@@ -413,7 +413,7 @@ impl ReportHub {
             transport,
             store,
             notify: Mutex::new(Vec::new()),
-            cancelled: Arc::new(AtomicBool::new(false)),
+            send_cancelled: Mutex::new(Arc::new(AtomicBool::new(false))),
             identity: Mutex::new(None),
             local: Mutex::new(None),
             data_dir,
@@ -568,7 +568,7 @@ impl ReportHub {
 
     fn close_now(self: &Arc<Self>) {
         if self.view().upload.busy() {
-            self.cancelled.store(true, Ordering::Release);
+            self.cancel_send();
             self.set(|v| v.upload = UploadState::Idle);
         }
         if self.view().sent.is_some() {
@@ -580,6 +580,10 @@ impl ReportHub {
             v.attached_open = false;
             v.preview = false;
         });
+    }
+
+    fn cancel_send(&self) {
+        self.send_cancelled.lock().store(true, Ordering::Release);
     }
 
     pub fn subscribe(&self, notify: Arc<dyn Fn() + Send + Sync>) {
@@ -825,6 +829,7 @@ impl ReportHub {
     }
 
     fn reset(self: &Arc<Self>) {
+        self.cancel_send();
         *self.identity.lock() = None;
         if self.view().recording.hides_sheet()
             && let Some(backend) = self.backend.lock().take()
@@ -1126,7 +1131,8 @@ impl ReportHub {
             return;
         };
         let before_send = failed.clone();
-        self.cancelled.store(false, Ordering::Release);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        *self.send_cancelled.lock() = Arc::clone(&cancelled);
         let consent = crate::counted::token();
         let hub = Arc::clone(self);
         let carried = crate::counted::carried();
@@ -1154,16 +1160,19 @@ impl ReportHub {
                 };
                 let view = hub.view();
                 let payload = build_payload(&view.draft, &hub.context(&view, &id, files.clone()));
-                let cancelled = Arc::clone(&hub.cancelled);
-                let state_hub = Arc::clone(&hub);
+                let is_cancelled = || cancelled.load(Ordering::Acquire);
                 let uploader = Uploader {
                     transport: transport.as_ref(),
                     endpoint: endpoint(),
                     sleep: &|d| std::thread::sleep(d),
-                    cancelled: &move || cancelled.load(Ordering::Acquire),
-                    on_state: &move |state| {
-                        if !state_hub.cancelled.load(Ordering::Acquire) {
-                            state_hub.set(|v| v.upload = state);
+                    cancelled: &is_cancelled,
+                    on_state: &|state| {
+                        if !matches!(state, UploadState::Sent(_)) {
+                            hub.set(|v| {
+                                if !is_cancelled() {
+                                    v.upload = state;
+                                }
+                            });
                         }
                     },
                 };
@@ -1215,7 +1224,7 @@ impl ReportHub {
                     attempts,
                     ..
                 } = &result
-                    && !hub.cancelled.load(Ordering::Acquire)
+                    && !is_cancelled()
                 {
                     let failure = crate::report_telemetry::Failure {
                         stage: *stage,
@@ -1235,19 +1244,23 @@ impl ReportHub {
                         consent.as_ref(),
                     );
                 }
-                if let UploadState::Sent(sent) = result {
+                if let UploadState::Sent(sent) = &result {
                     let shown = anonymous_identity(&id);
+                    let report = SentReport {
+                        id: sent.id.clone(),
+                        issue_url: sent.issue_url.clone(),
+                        issue_number: sent.issue_number,
+                        name: sent.name.clone().unwrap_or(shown.name),
+                        colors: shown.colors,
+                        angle: shown.angle,
+                        watch_until: (days > 0).then(|| watch_end_date(now_ms())),
+                        watch_turns_off: !view.sharing,
+                    };
                     hub.set(|v| {
-                        v.sent = Some(SentReport {
-                            id: sent.id,
-                            issue_url: sent.issue_url,
-                            issue_number: sent.issue_number,
-                            name: sent.name.unwrap_or(shown.name),
-                            colors: shown.colors,
-                            angle: shown.angle,
-                            watch_until: (days > 0).then(|| watch_end_date(now_ms())),
-                            watch_turns_off: !view.sharing,
-                        })
+                        if !is_cancelled() {
+                            v.upload = result;
+                            v.sent = Some(report);
+                        }
                     });
                 }
             });
@@ -1700,61 +1713,215 @@ mod tests {
         started.client.stop_watch();
     }
 
+    const SEND_WAIT: Duration = Duration::from_secs(10);
+
+    #[derive(Default)]
+    struct Gate {
+        state: std::sync::Mutex<(bool, bool)>,
+        bell: std::sync::Condvar,
+    }
+
+    impl Gate {
+        fn pass(&self) {
+            let mut state = self.state.lock().expect("gate");
+            state.0 = true;
+            self.bell.notify_all();
+            let (state, _) = self
+                .bell
+                .wait_timeout_while(state, SEND_WAIT, |(_, open)| !*open)
+                .expect("gate");
+            assert!(state.1, "the gate opened");
+        }
+
+        fn open(&self) {
+            self.state.lock().expect("gate").1 = true;
+            self.bell.notify_all();
+        }
+
+        fn reached(&self) {
+            let state = self.state.lock().expect("gate");
+            let (state, _) = self
+                .bell
+                .wait_timeout_while(state, SEND_WAIT, |(arrived, _)| !*arrived)
+                .expect("gate");
+            assert!(state.0, "the create call arrived");
+        }
+    }
+
+    struct Sending {
+        hub: Arc<ReportHub>,
+        stub: Arc<StubTransport>,
+        gates: Arc<Vec<Gate>>,
+    }
+
+    impl Sending {
+        fn new(failed_completes: usize) -> Sending {
+            let gates: Arc<Vec<Gate>> = Arc::new((0..4).map(|_| Gate::default()).collect());
+            let held = Arc::clone(&gates);
+            let arrivals = std::sync::atomic::AtomicUsize::new(0);
+            let completes = std::sync::atomic::AtomicUsize::new(0);
+            let stub = StubTransport::new(Box::new(move |method, url, _| {
+                if method == "POST" && url.ends_with("/feedback") {
+                    let n = arrivals.fetch_add(1, Ordering::SeqCst);
+                    if let Some(gate) = held.get(n) {
+                        gate.pass();
+                    }
+                    reply(
+                        201,
+                        json!({"id": format!("FB-{}", n + 1), "upload_token": "tok"}),
+                    )
+                } else if url.ends_with("/complete")
+                    && completes.fetch_add(1, Ordering::SeqCst) < failed_completes
+                {
+                    reply(422, json!({"error": "invalid", "message": "Try once more"}))
+                } else {
+                    reply(200, json!({}))
+                }
+            }));
+            let hub = ReportHub::new(Some(stub.clone() as Arc<dyn Transport>), None, None, None);
+            Sending { hub, stub, gates }
+        }
+
+        fn open_all(&self) {
+            self.gates.iter().for_each(Gate::open);
+        }
+
+        fn draft(&self, title: &str) {
+            self.hub.command(ReportCommand::Open {
+                window: WindowId::new("w"),
+                source: ReportSource::Menu,
+            });
+            self.hub.command(ReportCommand::SetTitle(title.into()));
+            self.hub.command(ReportCommand::SetDescription(
+                "They vanish after a restart.".into(),
+            ));
+        }
+
+        fn listen(&self) -> std::sync::mpsc::Receiver<()> {
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.hub.subscribe(Arc::new(move || {
+                let _ = tx.send(());
+            }));
+            rx
+        }
+
+        fn wait_for(&self, done: impl Fn(&ReportView) -> bool) -> Arc<ReportView> {
+            let changed = self.listen();
+            let deadline = Instant::now() + SEND_WAIT;
+            loop {
+                let view = self.hub.view();
+                if done(&view) {
+                    return view;
+                }
+                let left = deadline.saturating_duration_since(Instant::now());
+                assert!(!left.is_zero(), "timed out at {:?}", view.upload);
+                let _ = changed.recv_timeout(left);
+            }
+        }
+
+        fn posts(&self, suffix: &str) -> usize {
+            self.stub
+                .calls
+                .lock()
+                .iter()
+                .filter(|(method, url, _, _)| method == "POST" && url.ends_with(suffix))
+                .count()
+        }
+
+        fn sent_id(view: &ReportView) -> Option<String> {
+            view.sent.as_ref().map(|sent| sent.id.clone())
+        }
+    }
+
     #[test]
     fn rapid_sends_create_one_report() {
-        let gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
-        let held = Arc::clone(&gate);
-        let stub = StubTransport::new(Box::new(move |method, url, _| {
-            if method == "POST" && url.ends_with("/feedback") {
-                let (open, bell) = &*held;
-                let mut open = open.lock().expect("gate");
-                while !*open {
-                    open = bell.wait(open).expect("gate");
-                }
-                reply(201, json!({"id": "FB-9", "upload_token": "tok"}))
-            } else {
-                reply(200, json!({"id": "FB-9"}))
-            }
-        }));
-        let hub = ReportHub::new(Some(stub.clone() as Arc<dyn Transport>), None, None, None);
-        hub.command(ReportCommand::Open {
-            window: WindowId::new("w"),
-            source: ReportSource::Menu,
-        });
-        hub.command(ReportCommand::SetTitle("Tabs vanish".into()));
-        hub.command(ReportCommand::SetDescription(
-            "They vanish after a restart.".into(),
-        ));
-        hub.command(ReportCommand::Send);
+        let sending = Sending::new(0);
+        sending.draft("Tabs vanish");
+        sending.hub.command(ReportCommand::Send);
         assert!(
-            hub.view().upload.busy(),
+            sending.hub.view().upload.busy(),
             "the sheet shows Sending the moment Send is pressed"
         );
-        assert!(!hub.view().may_start_sending());
-        hub.command(ReportCommand::Send);
-        hub.command(ReportCommand::Send);
-        {
-            let (open, bell) = &*gate;
-            *open.lock().expect("gate") = true;
-            bell.notify_all();
-        }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while hub.view().sent.is_none() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        assert!(hub.view().sent.is_some(), "the report was sent");
-        hub.command(ReportCommand::Send);
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        let creates = stub
-            .calls
-            .lock()
-            .iter()
-            .filter(|(method, url, _, _)| method == "POST" && url.ends_with("/feedback"))
-            .count();
-        assert_eq!(
-            creates, 1,
-            "three quick Sends and one after Sent make one report"
+        assert!(!sending.hub.view().may_start_sending());
+        sending.hub.command(ReportCommand::Send);
+        sending.hub.command(ReportCommand::Send);
+        sending.open_all();
+        let view = sending.wait_for(|v| v.sent.is_some());
+        assert!(
+            matches!(view.upload, UploadState::Sent(_)),
+            "the upload and the confirmation arrive together"
         );
+        sending.hub.command(ReportCommand::Send);
+        assert!(
+            matches!(sending.hub.view().upload, UploadState::Sent(_)),
+            "a Send after Sent claims nothing"
+        );
+        assert_eq!(sending.posts("/feedback"), 1);
+        assert_eq!(sending.posts("/complete"), 1);
+    }
+
+    #[test]
+    fn try_again_after_a_failed_upload_sends_it() {
+        let sending = Sending::new(1);
+        sending.open_all();
+        sending.draft("Tabs vanish");
+        sending.hub.command(ReportCommand::Send);
+        let failed = sending.wait_for(|v| matches!(v.upload, UploadState::Failed { .. }));
+        assert!(failed.sent.is_none());
+        assert!(failed.may_start_sending(), "Try Again is enabled");
+        sending.hub.command(ReportCommand::Send);
+        let view = sending.wait_for(|v| v.sent.is_some());
+        assert_eq!(Sending::sent_id(&view).as_deref(), Some("FB-2"));
+        assert_eq!(sending.posts("/complete"), 2);
+    }
+
+    #[test]
+    fn a_new_report_sends_after_a_sent_one() {
+        let sending = Sending::new(0);
+        sending.open_all();
+        sending.draft("Tabs vanish");
+        sending.hub.command(ReportCommand::Send);
+        let first = sending.wait_for(|v| v.sent.is_some());
+        assert_eq!(Sending::sent_id(&first).as_deref(), Some("FB-1"));
+        sending.hub.command(ReportCommand::Close);
+        sending.draft("Downloads stall");
+        let fresh = sending.hub.view();
+        assert!(fresh.sent.is_none() && fresh.may_start_sending());
+        assert_eq!(fresh.draft.title, "Downloads stall");
+        sending.hub.command(ReportCommand::Send);
+        let second = sending.wait_for(|v| v.sent.is_some());
+        assert_eq!(Sending::sent_id(&second).as_deref(), Some("FB-2"));
+        assert_eq!(sending.posts("/feedback"), 2);
+    }
+
+    #[test]
+    fn a_stopped_send_never_finishes_beside_the_next_one() {
+        let sending = Sending::new(0);
+        sending.draft("Tabs vanish");
+        sending.hub.command(ReportCommand::Send);
+        sending.gates[0].reached();
+        sending.hub.command(ReportCommand::Close);
+        assert_eq!(sending.hub.view().upload, UploadState::Idle);
+        assert_eq!(sending.hub.view().window, None);
+        sending.draft("Tabs vanish");
+        sending.hub.command(ReportCommand::Send);
+        sending.gates[1].reached();
+        let changed = sending.listen();
+        sending.gates[0].open();
+        changed
+            .recv_timeout(SEND_WAIT)
+            .expect("the stopped send ran to its next step");
+        assert_eq!(
+            sending.hub.view().upload,
+            UploadState::Creating,
+            "the stopped send left the new one alone"
+        );
+        assert_eq!(sending.posts("/complete"), 0);
+        sending.gates[1].open();
+        let view = sending.wait_for(|v| v.sent.is_some());
+        assert_eq!(Sending::sent_id(&view).as_deref(), Some("FB-2"));
+        assert_eq!(sending.posts("/feedback"), 2);
+        assert_eq!(sending.posts("/complete"), 1, "only the new send uploads");
     }
 
     type Asked = Arc<Mutex<Vec<(Option<WindowId>, StopSendingAnswer)>>>;
@@ -1787,7 +1954,7 @@ mod tests {
         answer(false);
         assert!(hub.view().upload.busy());
         assert_eq!(hub.view().window, Some(WindowId::new("w")));
-        assert!(!hub.cancelled.load(Ordering::Acquire));
+        assert!(!hub.send_cancelled.lock().load(Ordering::Acquire));
         hub.command(ReportCommand::Close);
         assert_eq!(asked.lock().len(), 1, "it asks again after Keep Sending");
     }
@@ -1799,7 +1966,7 @@ mod tests {
         hub.command(ReportCommand::Close);
         let (_, answer) = asked.lock().remove(0);
         answer(true);
-        assert!(hub.cancelled.load(Ordering::Acquire));
+        assert!(hub.send_cancelled.lock().load(Ordering::Acquire));
         assert_eq!(hub.view().upload, UploadState::Idle);
         assert_eq!(hub.view().window, None);
         assert_eq!(hub.view().draft.title, "Tabs vanish");
