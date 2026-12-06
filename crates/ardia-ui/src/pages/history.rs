@@ -98,6 +98,16 @@ pub(crate) fn kept_for(window: &WindowId) -> Vec<(&'static str, usize)> {
     )]
 }
 
+#[cfg(test)]
+thread_local! {
+    static LIST_FOCUS: RefCell<Option<FocusHandle>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn last_list_focus() -> Option<FocusHandle> {
+    LIST_FOCUS.with(|focus| focus.borrow().clone())
+}
+
 fn take_clear_request(window: &WindowId) -> bool {
     CLEAR_REQUESTS.with(|requests| {
         let mut requests = requests.borrow_mut();
@@ -231,18 +241,25 @@ impl HistoryUi {
             input.set_style(style, cx);
             input
         });
-        cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Changed { .. }) {
+        cx.subscribe(&search, |ui, _, event: &InputEvent, cx| match event {
+            InputEvent::Changed { .. } => cx.notify(),
+            InputEvent::Cancel if !ui.selection.selected.is_empty() => {
+                let next = cleared(&ui.selection);
+                ui.set_selection(next);
                 cx.notify();
             }
+            _ => {}
         })
         .detach();
         let list_key = SharedString::from(format!("history-page:{tab}"));
         virtual_list::forget(&list_key);
         let scroll = virtual_list::owned_scroll_handle(list_key.clone(), window.as_str());
+        let list_focus = cx.focus_handle();
+        #[cfg(test)]
+        LIST_FOCUS.with(|focus| *focus.borrow_mut() = Some(list_focus.clone()));
         HistoryUi {
             search,
-            list_focus: cx.focus_handle(),
+            list_focus,
             dialog_focus: cx.focus_handle(),
             list_key,
             scroll,
@@ -430,7 +447,9 @@ impl Ctx {
 
     fn toggle(&self, url: &str, shift: bool, window: &mut Window, cx: &mut App) {
         let focus = self.ui.read(cx).list_focus.clone();
-        window.focus(&focus, cx);
+        if !focus.contains_focused(window, cx) {
+            window.focus(&focus, cx);
+        }
         self.ui.update(cx, |ui, cx| {
             let next = toggled_row(&ui.layout.rows, &ui.selection, url, shift);
             ui.set_selection(next);

@@ -462,9 +462,10 @@ pub fn toggled_row<S: AsRef<str>>(
     if !selected.remove(url) {
         selected.insert(url.to_owned());
     }
+    let anchor = (!selected.is_empty()).then(|| url.to_owned());
     RowSelection {
         selected,
-        anchor: Some(url.to_owned()),
+        anchor,
         cursor: Some(url.to_owned()),
     }
 }
@@ -811,6 +812,25 @@ mod tests {
         assert_eq!(s.selected, set(&["c"]));
         assert_eq!(s.anchor, None);
         let s = without_rows(&toggled_row(&all, &s, "d", false), &urls(&["c", "d"]));
+        assert!(s.selected.is_empty());
+        assert_eq!(s.anchor, None);
+    }
+
+    #[test]
+    fn unchecking_the_last_row_forgets_the_anchor() {
+        let all = urls(&["a", "b", "c", "d"]);
+        let set = |list: &[&str]| -> BTreeSet<String> { urls(list).into_iter().collect() };
+        let s = toggled_row(&all, &RowSelection::default(), "a", false);
+        let s = toggled_row(&all, &s, "a", false);
+        assert!(s.selected.is_empty());
+        assert_eq!(s.anchor, None);
+        assert_eq!(s.cursor.as_deref(), Some("a"));
+        let s = toggled_row(&all, &s, "d", true);
+        assert_eq!(s.selected, set(&["d"]));
+        let s = toggled_cursor(
+            &all,
+            &toggled_row(&all, &RowSelection::default(), "b", false),
+        );
         assert!(s.selected.is_empty());
         assert_eq!(s.anchor, None);
     }

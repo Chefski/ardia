@@ -3271,6 +3271,15 @@ impl BrowserWindowView {
         self.run_command(&action.id, window, cx);
     }
 
+    fn dismiss_close_prompt_first(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.confirm_close {
+            return;
+        }
+        self.confirm_close = false;
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         if crate::sidebar::tab_switcher::is_open(self.window_id.as_str()) {
             crate::sidebar::tab_switcher::cancel(self.window_id.as_str());
@@ -5014,6 +5023,7 @@ impl BrowserWindowView {
             }))
             .on_action(cx.listener(Self::on_run_command))
             .on_action(cx.listener(Self::on_reserved_command))
+            .capture_action(cx.listener(Self::dismiss_close_prompt_first))
             .on_action(cx.listener(Self::on_dismiss))
             .when(!browser.profile_id.is_incognito(), |this| {
                 let emit = self.emit.clone();

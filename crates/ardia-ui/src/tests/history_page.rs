@@ -622,3 +622,103 @@ fn the_delete_key_removes_a_shift_clicked_range_instead_of_editing_the_search(
     removed.sort();
     assert_eq!(removed, pages(&[3, 4, 5], &urls));
 }
+
+#[gpui::test]
+fn unchecking_the_only_row_forgets_the_anchor(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let urls = six_pages(&browser, cx);
+    hover(&browser, cx, "history-link-0");
+    browser.click(cx, "history-check-0");
+    browser.click_with(cx, "history-check-0", Modifiers::command());
+    assert!(browser.bounds(cx, "history-delete-selection").is_none());
+    browser.keys(cx, "escape");
+    hover(&browser, cx, "history-link-3");
+    browser.click_with(cx, "history-check-3", Modifiers::shift());
+    assert_eq!(delete_selected(&browser, cx), pages(&[3], &urls));
+}
+
+#[gpui::test]
+fn escape_in_the_search_field_clears_the_checked_rows(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let urls = six_pages(&browser, cx);
+    hover(&browser, cx, "history-link-1");
+    browser.click(cx, "history-check-1");
+    browser.click_with(cx, "history-check-2", Modifiers::shift());
+    browser.keys(cx, "cmd-y");
+    browser.redraw(cx);
+    browser.keys(cx, "escape");
+    assert!(browser.bounds(cx, "history-delete-selection").is_none());
+    hover(&browser, cx, "history-link-4");
+    browser.click_with(cx, "history-check-4", Modifiers::shift());
+    assert_eq!(delete_selected(&browser, cx), pages(&[4], &urls));
+}
+
+#[gpui::test]
+fn escape_closes_the_close_prompt_before_clearing_checked_rows(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let urls = six_pages(&browser, cx);
+    hover(&browser, cx, "history-link-1");
+    browser.click(cx, "history-check-1");
+    browser.click_with(cx, "history-check-2", Modifiers::shift());
+    browser
+        .handle
+        .update(cx, |view, _, cx| {
+            view.confirm_close = true;
+            cx.notify();
+        })
+        .expect("open");
+    browser.redraw(cx);
+    browser.keys(cx, "escape");
+    assert!(
+        !browser.view(cx, |view| view.confirm_close),
+        "the first Escape closes the prompt"
+    );
+    assert!(
+        browser.bounds(cx, "history-delete-selection").is_some(),
+        "the checked rows stay checked"
+    );
+    assert_eq!(delete_selected(&browser, cx), pages(&[1, 2], &urls));
+}
+
+#[gpui::test]
+fn a_keyboard_toggle_keeps_focus_on_the_checkbox(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let urls = six_pages(&browser, cx);
+    hover(&browser, cx, "history-link-0");
+    browser.click(cx, "history-check-0");
+    browser.click_with(cx, "history-check-1", Modifiers::command());
+    let list = crate::pages::history::last_list_focus().expect("the History list");
+    let checkbox = browser
+        .handle
+        .update(cx, |_, window, cx| {
+            for _ in 0..200 {
+                window.focus_next(cx);
+                if let Some(focused) = window.focused(cx)
+                    && focused != list
+                    && list.contains_focused(window, cx)
+                {
+                    return Some(focused);
+                }
+            }
+            None
+        })
+        .expect("open")
+        .expect("Tab reaches a checkbox in the History list");
+    browser.redraw(cx);
+    let keystroke = gpui::Keystroke::parse("space").expect("a key");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    visual.simulate_event(gpui::KeyUpEvent { keystroke });
+    visual.run_until_parked();
+    browser.redraw(cx);
+    let after = browser
+        .handle
+        .update(cx, |_, window, cx| window.focused(cx))
+        .expect("open");
+    assert_eq!(after, Some(checkbox), "focus stays on the toggled checkbox");
+    assert_eq!(delete_selected(&browser, cx), pages(&[1], &urls));
+}
