@@ -1,11 +1,12 @@
 use ardia_state::model::EffectiveLayout;
 use ardia_theme::layout::{PageFrame, lights, sidebar, tab_strip, toolbar};
 
+pub use ardia_theme::layout::DEFAULT_WINDOW_CORNER_RADIUS as WINDOW_CORNER_RADIUS;
+
 pub const ARC_FIELD_ROW: f32 = 34.0;
 pub const ARC_FIELD_GAP: f32 = 6.0;
 pub const PEEK_OVERRUN: f32 = 12.0;
 pub const RESIZE_HANDLE: f32 = 8.0;
-pub const WINDOW_CORNER_RADIUS: f32 = 17.5;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
@@ -48,6 +49,7 @@ pub struct LayoutInput {
     pub page_full_screen: bool,
     pub has_sidebar: bool,
     pub field_hidden: bool,
+    pub window_radius: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,6 +57,7 @@ pub struct ChromeLayout {
     pub layout: EffectiveLayout,
     pub width: f32,
     pub height: f32,
+    pub window_radius: f32,
     pub frame: PageFrame,
     pub sidebar: Option<Rect>,
     pub sidebar_width: f32,
@@ -159,6 +162,13 @@ fn resting_peek(
     Rect::new(x, gap.top, sidebar_width, height - gap.top - gap.bottom)
 }
 
+pub fn window_radius_in(measured: Option<f32>) -> f32 {
+    measured
+        .filter(|radius| radius.is_finite() && *radius > 0.0)
+        .unwrap_or(WINDOW_CORNER_RADIUS)
+        / crate::scale::current()
+}
+
 fn ease(value: f32) -> f32 {
     value.clamp(0.0, 1.0)
 }
@@ -185,7 +195,8 @@ pub fn chrome_layout(input: LayoutInput) -> ChromeLayout {
 fn docked_layout(input: LayoutInput) -> ChromeLayout {
     let width = input.width.max(1.0);
     let height = input.height.max(1.0);
-    let frame = PageFrame::concentric(input.inset, WINDOW_CORNER_RADIUS, WINDOW_CORNER_RADIUS);
+    let window_radius = input.window_radius.max(0.0);
+    let frame = PageFrame::concentric(input.inset, window_radius);
     let inset = frame.inset;
     let row = toolbar::row(input.compact);
     let sidebar_width = input.sidebar_width.max(0.0);
@@ -218,6 +229,7 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
             layout: input.layout,
             width,
             height,
+            window_radius,
             frame,
             sidebar: None,
             sidebar_width,
@@ -302,6 +314,7 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
         layout: input.layout,
         width,
         height,
+        window_radius,
         frame,
         sidebar: sidebar_rect,
         sidebar_width,
@@ -465,6 +478,7 @@ pub(crate) fn floating_for_tests(trailing: bool, peek: f32) -> ChromeLayout {
         page_full_screen: false,
         has_sidebar: true,
         field_hidden: false,
+        window_radius: WINDOW_CORNER_RADIUS,
     })
 }
 
@@ -487,6 +501,46 @@ mod tests {
             page_full_screen: false,
             has_sidebar: true,
             field_hidden: false,
+            window_radius: WINDOW_CORNER_RADIUS,
+        }
+    }
+
+    #[test]
+    fn the_page_corner_nests_in_the_measured_window_corner_in_every_layout() {
+        for layout in [
+            EffectiveLayout::Sidebar,
+            EffectiveLayout::ArcSidebar,
+            EffectiveLayout::TopStrip,
+        ] {
+            for (window_radius, inset, radius) in [
+                (16.0, 0.0, 0.0),
+                (16.0, 1.0, 15.0),
+                (16.0, 4.0, 12.0),
+                (16.0, 9.0, 7.0),
+                (16.0, 12.0, 4.0),
+                (26.0, 9.0, 17.0),
+                (26.0, 12.0, 14.0),
+            ] {
+                let laid = chrome_layout(LayoutInput {
+                    window_radius,
+                    ..input(layout, inset)
+                });
+                assert_eq!(laid.window_radius, window_radius);
+                assert_eq!(
+                    laid.frame.radius, radius,
+                    "{layout:?} window {window_radius} frame {inset}"
+                );
+                if inset > 0.0 {
+                    assert_eq!(laid.frame.radius + laid.card.y.min(inset), window_radius);
+                }
+                assert_eq!(laid.frame.peek.radius + laid.frame.peek.left, window_radius);
+            }
+            let page_full = chrome_layout(LayoutInput {
+                page_full_screen: true,
+                ..input(layout, 9.0)
+            });
+            assert_eq!(page_full.frame.radius, 0.0);
+            assert_eq!(page_full.card, Rect::new(0.0, 0.0, 1512.0, 949.0));
         }
     }
 
@@ -494,11 +548,11 @@ mod tests {
     fn the_docked_card_matches_the_measured_frames() {
         for (inset, left, radius) in [
             (0.0, 190.0, 0.0),
-            (4.0, 190.0, 13.5),
-            (5.0, 190.0, 12.5),
-            (9.0, 190.0, 8.5),
-            (12.0, 193.0, 5.5),
-            (18.0, 199.0, 2.0),
+            (4.0, 190.0, 12.0),
+            (5.0, 190.0, 11.0),
+            (9.0, 190.0, 7.0),
+            (12.0, 193.0, 4.0),
+            (18.0, 199.0, 0.0),
         ] {
             let layout = chrome_layout(input(EffectiveLayout::Sidebar, inset));
             assert_eq!(layout.card.x, left, "{inset}");

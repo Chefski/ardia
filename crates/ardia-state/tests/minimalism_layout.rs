@@ -45,7 +45,7 @@ fn minimalism_puts_the_address_in_the_sidebar_and_drops_the_frame_but_not_in_lit
         EffectiveLayout::ArcSidebar
     );
     assert_eq!(minimal.page_frame_inset_in("main", false), 0.0);
-    assert_eq!(minimal.page_frame("main", 10.0, 10.0).inset, 0.0);
+    assert_eq!(minimal.page_frame("main", 10.0).inset, 0.0);
 
     assert!(!minimal.minimalism_in("little"));
     assert_eq!(

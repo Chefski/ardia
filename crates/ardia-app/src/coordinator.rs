@@ -5137,6 +5137,10 @@ impl UiHost for AppCoordinator {
         })
     }
 
+    fn window_corner_radius(&self, window: &gpui::Window) -> Option<f32> {
+        crate::window_corner::radius(window)
+    }
+
     fn shows_mini_player(&self, tab_id: &TabId) -> bool {
         self.shows_mini_player_for(tab_id)
     }

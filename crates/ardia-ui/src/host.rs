@@ -231,6 +231,10 @@ pub trait UiHost: Send + Sync + 'static {
         false
     }
 
+    fn window_corner_radius(&self, _window: &gpui::Window) -> Option<f32> {
+        None
+    }
+
     fn page_editing_text(&self, _tab_id: &TabId) -> Option<bool> {
         None
     }

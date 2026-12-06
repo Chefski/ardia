@@ -839,15 +839,10 @@ impl BrowserState {
         ardia_theme::layout::shown_sidebar_width(self.settings.sidebar_width as f32, window_width)
     }
 
-    pub fn page_frame(
-        &self,
-        window: &str,
-        window_radius: f32,
-        drawn_window_radius: f32,
-    ) -> PageFrame {
+    pub fn page_frame(&self, window: &str, window_radius: f32) -> PageFrame {
         let full_screen = self.windows.get(window).is_some_and(|w| w.is_full_screen());
         let inset = self.page_frame_inset_in(window, full_screen);
-        PageFrame::concentric(inset, window_radius, drawn_window_radius)
+        PageFrame::concentric(inset, window_radius)
     }
 
     pub fn engine_profile(&self, profile: &ProfileId) -> String {

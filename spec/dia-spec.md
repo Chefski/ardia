@@ -105,17 +105,19 @@ Measured materials (our own non-activating panels over solid backdrops; sRGB; ac
   sides, in Little Ardia below its bar, and to the floating sidebar (the peek), which sits `max(1, frame)` from the window's left, top and bottom, so it lines up with the card at every frame and keeps 1 pt off the edges at 0 (#3381);
   split panes and the extension side panel sit `max(frame, 2)` apart, so two panes still read as two edge to edge.
   Docked beside the sidebar the card starts at the sidebar's edge for any frame up to 9 (the sidebar's rows keep their
-  9 pt), and `frame - 9` past it above that. The corner radius scales with the frame, `10 × min(1, frame / 9)` rounded
-  to half points (0 edge to edge, where the window's own corner rounds the page), and the peek's is
-  `radius + frame - its side`: the card's own radius at every frame from 1 pt, nested in the window's corner (15.3 pt
-  at 1 pt on a 16 pt window, 10 pt at 9, 7 pt at 12), so its corners cover the card's and never poke past the window's. The traffic lights stay 21 pt below the
+  9 pt), and `frame - 9` past it above that. The page's corner is concentric with the window's (#7055): `max(0, R - frame)`, where R is the corner the window is
+  drawn with, read from its frame view (`cornerRadius`, 16 pt on macOS 27; 16 when it can't be read) and kept for
+  full screen. 0 edge to edge, where the window's own corner rounds the square page; 15 / 12 / 7 / 4 pt at 1 / 4 / 9
+  / 12 on a 16 pt window. The peek's is `R - its side`, so its corners nest in the window's too. Native page masks,
+  split panes and their focus ring, Little Ardia's bottom corners (its top corners keep at least 6 pt under the bar)
+  and onboarding's mock window use the same formula (`PageFrame::concentric` in `crates/ardia-theme/src/layout.rs`). The traffic lights stay 21 pt below the
   card's top (y = frame + 21; the compact toolbar lifts them as before). The sidebar's header and its first row rise by
   the same lift (`sidebarHeaderOf`, `firstRowTopOf` in `components/sidebar/geometry.ts`; issue #1364), so the first tab or
   Top Apps tile stays 24 pt below the lights; with the address bar in the sidebar the lights are fixed and so is the
   header. Below an 8 pt frame the sidebar's peek strip
   would lie over the page, so the native edge watch takes the 8 pt band instead and clicks there reach the page.
   Measured in a hidden instance (2x snapshots): card at 0/5/9/12 is 0/5/9/12 pt from the window's edges (docked: x 190,
-  190, 190, 193), corner radius 0 / 5.5 / 10 / 10 pt.
+  190, 190, 193).
 - Fill: `WindowContent/BaseTint`, #121212 at 60% (dark) or white at 80% (light), over the window
   tint. Samples: `#1B1416` at the top, `#1F1C1D` at the bottom. Web content is opaque and sits
   below the toolbar; the toolbar itself is translucent card.

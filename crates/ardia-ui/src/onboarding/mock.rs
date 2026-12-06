@@ -142,11 +142,7 @@ pub fn rest_card(g: Geo, top: bool, frame: f32) -> Rect {
 }
 
 pub fn card_radius(frame: f32) -> f32 {
-    if frame <= 0.0 {
-        0.0
-    } else {
-        (DEFAULT_WINDOW_CORNER_RADIUS - frame).max(2.0)
-    }
+    ardia_theme::layout::PageFrame::default_window(frame).radius
 }
 
 fn at(g: Geo, x: f32, y: f32, w: f32, h: f32) -> Div {
@@ -4030,7 +4026,8 @@ mod tests {
             Rect::new(9.0, STRIP_H, 842.0, 549.0)
         );
         assert_eq!(rest_card(g, false, 9.0).x, 193.0);
-        assert_eq!(card_radius(9.0), 10.0);
+        assert_eq!(card_radius(9.0), 7.0);
+        assert_eq!(card_radius(12.0), 4.0);
         assert_eq!(card_radius(0.0), 0.0);
         assert_eq!(PANEL_H, 174.0);
     }

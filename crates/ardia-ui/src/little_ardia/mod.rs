@@ -38,6 +38,7 @@ use small_chrome::{
 };
 
 pub const COPIED_FOR: std::time::Duration = std::time::Duration::from_millis(1400);
+pub const LITTLE_ARDIA_TOP_RADIUS: f32 = 6.0;
 
 pub struct LittleBarState {
     pub copied: bool,
@@ -1125,7 +1126,9 @@ impl LittleArdiaWindowView {
         let (width, height) = crate::scale::logical_size(window.viewport_size());
         let inset = state.settings.page_frame_inset(false, false);
         let (card, _) = little_ardia_layout(width, height, inset);
-        let radius = ardia_theme::layout::scaled_card_radius(inset).max(6.0);
+        let window_radius =
+            crate::window::layout::window_radius_in(self.host.window_corner_radius(window));
+        let radius = ardia_theme::layout::PageFrame::concentric(inset, window_radius).radius;
         let now = Instant::now();
         let zoom = self.zoom.value(now);
         let swipe_x = self.swipe.offset(now);
@@ -1198,17 +1201,10 @@ impl LittleArdiaWindowView {
                 let gradients = self.backdrop.gradients();
                 gradients.opacity(gradients.opacity * swipe_alpha)
             }));
-        let headroom = LITTLE_ARDIA_BAR_HEIGHT.min(crate::window::layout::WINDOW_CORNER_RADIUS);
-        let corner = gestures::zoomed_corner(
-            zoom,
-            width,
-            height,
-            inset,
-            radius,
-            crate::window::layout::WINDOW_CORNER_RADIUS,
-        )
-        .unwrap_or(0.0);
-        let card_top_radius = radius.max(corner - headroom);
+        let headroom = LITTLE_ARDIA_BAR_HEIGHT.min(window_radius);
+        let corner = gestures::zoomed_corner(zoom, width, height, inset, radius, window_radius)
+            .unwrap_or(0.0);
+        let card_top_radius = radius.max(LITTLE_ARDIA_TOP_RADIUS).max(corner - headroom);
         let card_bottom_radius = radius.max(corner);
         let base: ChromeLayout = chrome_layout(LayoutInput {
             width,
@@ -1224,6 +1220,7 @@ impl LittleArdiaWindowView {
             page_full_screen: false,
             has_sidebar: false,
             field_hidden: false,
+            window_radius,
         });
         let layout = ChromeLayout {
             card,
