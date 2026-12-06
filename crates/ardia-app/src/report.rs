@@ -88,6 +88,15 @@ impl Uploader<'_> {
     fn retrying(&self, retries: &mut u32, call: &dyn Fn() -> JsonReply) -> (JsonReply, u32) {
         let mut attempts = 1;
         loop {
+            if (self.cancelled)() {
+                return (
+                    JsonReply {
+                        status: 0,
+                        json: Value::Null,
+                    },
+                    attempts,
+                );
+            }
             let reply = call();
             let delay = RETRY_DELAYS_MS.get(attempts as usize - 1).copied();
             if succeeded(reply.status)
@@ -99,9 +108,6 @@ impl Uploader<'_> {
             }
             *retries += 1;
             (self.sleep)(Duration::from_millis(delay.unwrap_or(0)));
-            if (self.cancelled)() {
-                return (reply, attempts);
-            }
             attempts += 1;
         }
     }
@@ -1719,9 +1725,11 @@ mod tests {
         ));
         hub.command(ReportCommand::SetWatch(true));
         hub.command(ReportCommand::Send);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while hub.view().sent.is_none() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(5));
+        let deadline = Instant::now() + SEND_WAIT;
+        while (hub.view().sent.is_none() || started.client.watch_status().is_none())
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
         }
         let sent = hub.view().sent.clone().expect("sent");
         assert!(sent.watch_until.is_some());
@@ -2021,6 +2029,46 @@ mod tests {
             UploadState::Idle
         );
         assert!(stub.calls.lock().is_empty());
+    }
+
+    #[test]
+    fn stopping_while_a_state_is_published_makes_no_request() {
+        let created = Created {
+            id: "FB-1".into(),
+            token: "tok".into(),
+            ..Created::default()
+        };
+        let file = ReportFile {
+            name: "a".into(),
+            path: "/nonexistent/a".into(),
+            bytes: 3,
+            kind: "application/gzip".into(),
+        };
+        let cases: [(Option<Created>, Vec<ReportFile>); 3] = [
+            (None, Vec::new()),
+            (Some(created.clone()), vec![file]),
+            (Some(created), Vec::new()),
+        ];
+        for (resume, files) in cases {
+            let stub = StubTransport::new(Box::new(|_, _, _| reply(200, json!({}))));
+            let stopped = std::cell::Cell::new(false);
+            let uploader = Uploader {
+                transport: stub.as_ref(),
+                endpoint: "http://stub/api/feedback".into(),
+                sleep: &|_| {},
+                cancelled: &|| stopped.get(),
+                on_state: &|state| {
+                    if state.busy() {
+                        stopped.set(true);
+                    }
+                },
+            };
+            assert_eq!(uploader.send(&json!({}), &files, resume), UploadState::Idle);
+            assert!(
+                stub.calls.lock().is_empty(),
+                "Stop Sending during a published state sends nothing"
+            );
+        }
     }
 
     type Asked = Arc<Mutex<Vec<(Option<WindowId>, StopSendingAnswer)>>>;
