@@ -50,6 +50,7 @@ pub struct LayoutInput {
     pub has_sidebar: bool,
     pub field_hidden: bool,
     pub window_radius: f32,
+    pub window_edge_radius: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,6 +59,7 @@ pub struct ChromeLayout {
     pub width: f32,
     pub height: f32,
     pub window_radius: f32,
+    pub window_edge_radius: f32,
     pub frame: PageFrame,
     pub sidebar: Option<Rect>,
     pub sidebar_width: f32,
@@ -162,11 +164,16 @@ fn resting_peek(
     Rect::new(x, gap.top, sidebar_width, height - gap.top - gap.bottom)
 }
 
-pub fn window_radius_in(measured: Option<f32>) -> f32 {
-    measured
-        .filter(|radius| radius.is_finite() && *radius > 0.0)
-        .unwrap_or(WINDOW_CORNER_RADIUS)
-        / crate::scale::current()
+pub fn window_corner_in(measured: Option<crate::host::WindowCorner>) -> crate::host::WindowCorner {
+    let plausible = |radius: f32| radius.is_finite() && radius >= 0.0;
+    let corner = measured
+        .filter(|corner| plausible(corner.current) && plausible(corner.windowed))
+        .unwrap_or(crate::host::WindowCorner::same(WINDOW_CORNER_RADIUS));
+    let scale = crate::scale::current();
+    crate::host::WindowCorner {
+        current: corner.current / scale,
+        windowed: corner.windowed / scale,
+    }
 }
 
 fn ease(value: f32) -> f32 {
@@ -196,6 +203,7 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
     let width = input.width.max(1.0);
     let height = input.height.max(1.0);
     let window_radius = input.window_radius.max(0.0);
+    let window_edge_radius = input.window_edge_radius.max(0.0);
     let frame = PageFrame::concentric(input.inset, window_radius);
     let inset = frame.inset;
     let row = toolbar::row(input.compact);
@@ -230,6 +238,7 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
             width,
             height,
             window_radius,
+            window_edge_radius,
             frame,
             sidebar: None,
             sidebar_width,
@@ -315,6 +324,7 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
         width,
         height,
         window_radius,
+        window_edge_radius,
         frame,
         sidebar: sidebar_rect,
         sidebar_width,
@@ -479,6 +489,7 @@ pub(crate) fn floating_for_tests(trailing: bool, peek: f32) -> ChromeLayout {
         has_sidebar: true,
         field_hidden: false,
         window_radius: WINDOW_CORNER_RADIUS,
+        window_edge_radius: WINDOW_CORNER_RADIUS,
     })
 }
 
@@ -502,6 +513,7 @@ mod tests {
             has_sidebar: true,
             field_hidden: false,
             window_radius: WINDOW_CORNER_RADIUS,
+            window_edge_radius: WINDOW_CORNER_RADIUS,
         }
     }
 
@@ -541,7 +553,42 @@ mod tests {
             });
             assert_eq!(page_full.frame.radius, 0.0);
             assert_eq!(page_full.card, Rect::new(0.0, 0.0, 1512.0, 949.0));
+            let framed_full_screen = chrome_layout(LayoutInput {
+                full_screen: true,
+                window_radius: 16.0,
+                window_edge_radius: 0.0,
+                ..input(layout, 9.0)
+            });
+            assert_eq!(framed_full_screen.frame.radius, 7.0);
+            assert_eq!(framed_full_screen.window_edge_radius, 0.0);
         }
+    }
+
+    #[test]
+    fn the_window_corner_falls_back_to_16_points_and_follows_the_interface_scale() {
+        use crate::host::WindowCorner;
+        assert_eq!(window_corner_in(None), WindowCorner::same(16.0));
+        assert_eq!(
+            window_corner_in(Some(WindowCorner {
+                current: 0.0,
+                windowed: 26.0
+            })),
+            WindowCorner {
+                current: 0.0,
+                windowed: 26.0
+            }
+        );
+        assert_eq!(
+            window_corner_in(Some(WindowCorner {
+                current: f32::NAN,
+                windowed: 26.0
+            })),
+            WindowCorner::same(16.0)
+        );
+        crate::scale::set(1.25);
+        let scaled = window_corner_in(Some(WindowCorner::same(20.0)));
+        crate::scale::set(1.0);
+        assert_eq!(scaled, WindowCorner::same(16.0));
     }
 
     #[test]

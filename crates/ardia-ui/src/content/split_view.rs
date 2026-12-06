@@ -1143,7 +1143,7 @@ fn card_drop_targets(c: &Chrome, panes: Vec<(TabId, Rect)>) -> AnyElement {
 pub fn focus_ring_corners(
     ring: Rect,
     window: [f32; 2],
-    window_radius: f32,
+    window_edge_radius: f32,
     framed: bool,
     radius: f32,
     outset: f32,
@@ -1157,7 +1157,7 @@ pub fn focus_ring_corners(
             bottom_right: r,
         };
     }
-    let r = window_radius.max(0.0);
+    let r = window_edge_radius.max(0.0);
     let touches = |a: f32, b: f32| (a - b).abs() < 0.5;
     let left = touches(ring.x, 0.0);
     let top = touches(ring.y, 0.0);
@@ -1413,7 +1413,7 @@ pub fn split_view(
                     ring_box.h,
                 ),
                 window_size,
-                c.layout.window_radius,
+                c.layout.window_edge_radius,
                 framed,
                 radius,
                 outset,
@@ -1557,7 +1557,7 @@ mod tests {
             ),
             (13.0, 13.0, 13.0, 13.0)
         );
-        for r in [16.0, 26.0] {
+        for r in [0.0, 16.0, 26.0] {
             let flush = focus_ring_corners(
                 Rect::new(400.0, 0.0, 400.0, 600.0),
                 [800.0, 600.0],

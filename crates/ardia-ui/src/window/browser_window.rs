@@ -3701,6 +3701,7 @@ impl BrowserWindowView {
             .ui
             .sidebar_drag
             .unwrap_or_else(|| self.state.sidebar_width(Some(width)));
+        let corner = crate::window::layout::window_corner_in(self.host.window_corner(window));
         let computed = chrome_layout(LayoutInput {
             width,
             height,
@@ -3721,9 +3722,8 @@ impl BrowserWindowView {
             field_hidden: self.state.minimalism_in(id)
                 || ardia_theme::theme_look::hides("addressField")
                 || ardia_theme::theme_look::address_field_bottom(),
-            window_radius: crate::window::layout::window_radius_in(
-                self.host.window_corner_radius(window),
-            ),
+            window_radius: corner.windowed,
+            window_edge_radius: corner.current,
         });
         self.layout = Some(computed);
         computed

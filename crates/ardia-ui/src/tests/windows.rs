@@ -959,6 +959,89 @@ fn little_ardia_shows_its_page_and_promotes_to_the_main_window(cx: &mut TestAppC
     assert!(host.calls().contains(&HostCall::LittleToMain(little)));
 }
 
+fn little_ardia_page_corners(
+    cx: &mut TestAppContext,
+    page_frame: u8,
+) -> gpui::Corners<gpui::Pixels> {
+    let host = host(cx);
+    host.dispatch(ardia_state::Action::UpdateSettings {
+        patch: ardia_state::settings::SettingsPatch::new().set("pageFrame", page_frame),
+        from_sync: false,
+    });
+    host.set_window_corner(Some(crate::WindowCorner::same(16.0)));
+    let little = host
+        .open_window(WindowKind::LittleArdia, Some("https://news.example"))
+        .expect("a little window");
+    let page = host
+        .store()
+        .snapshot()
+        .active_tab(little.as_str())
+        .expect("a page")
+        .id
+        .clone();
+    host.set_native_views(
+        page.clone(),
+        Some(ardia_engine::NativeViewHandle(
+            std::ptr::NonNull::<u8>::dangling().as_ptr().cast(),
+        )),
+        None,
+    );
+    let shared: Arc<dyn UiHost> = host;
+    let handle = cx
+        .update(|cx| {
+            open_little_ardia_window(
+                shared,
+                OpenWindowTarget {
+                    window_id: little.clone(),
+                    ..OpenWindowTarget::default()
+                },
+                cx,
+            )
+        })
+        .expect("little ardia opens")
+        .downcast::<LittleArdiaWindowView>()
+        .expect("a little ardia window");
+    cx.run_until_parked();
+    handle
+        .update(cx, |_, window, cx| {
+            window.refresh();
+            cx.notify();
+        })
+        .expect("open");
+    cx.run_until_parked();
+    handle
+        .read_with(cx, |view, cx| view.natives.corners(&page, cx))
+        .expect("open")
+        .expect("the page is mounted")
+}
+
+#[gpui::test]
+fn little_ardia_edge_to_edge_has_square_bottom_corners_and_round_top_ones(cx: &mut TestAppContext) {
+    let edge_to_edge = little_ardia_page_corners(cx, 0);
+    assert_eq!(
+        (edge_to_edge.top_left, edge_to_edge.top_right),
+        (px(6.), px(6.))
+    );
+    assert_eq!(
+        (edge_to_edge.bottom_left, edge_to_edge.bottom_right),
+        (px(0.), px(0.))
+    );
+}
+
+#[gpui::test]
+fn little_ardias_framed_page_nests_in_the_window_corner(cx: &mut TestAppContext) {
+    let framed = little_ardia_page_corners(cx, 9);
+    assert_eq!(
+        (
+            framed.top_left,
+            framed.top_right,
+            framed.bottom_left,
+            framed.bottom_right
+        ),
+        (px(7.), px(7.), px(7.), px(7.))
+    );
+}
+
 struct SwitchedLittle {
     host: Arc<MockUiHost>,
     main: ardia_state::WindowId,

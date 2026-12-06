@@ -5137,8 +5137,8 @@ impl UiHost for AppCoordinator {
         })
     }
 
-    fn window_corner_radius(&self, window: &gpui::Window) -> Option<f32> {
-        crate::window_corner::radius(window)
+    fn window_corner(&self, window: &gpui::Window) -> Option<ardia_ui::WindowCorner> {
+        crate::window_corner::corner(window)
     }
 
     fn shows_mini_player(&self, tab_id: &TabId) -> bool {

@@ -1332,17 +1332,24 @@ fn the_native_page_corner_nests_in_the_window_corner_at_every_page_frame(cx: &mu
         )),
         None,
     );
-    for (window_radius, page_frame, radius) in [
-        (Some(16.0), 0u8, 0.0),
-        (Some(16.0), 1, 15.0),
-        (Some(16.0), 4, 12.0),
-        (Some(16.0), 9, 7.0),
-        (Some(16.0), 12, 4.0),
-        (Some(26.0), 9, 17.0),
-        (Some(26.0), 12, 14.0),
-        (None, 9, 7.0),
+    let same = |radius: f32| Some(crate::WindowCorner::same(radius));
+    let full_screen = Some(crate::WindowCorner {
+        current: 0.0,
+        windowed: 16.0,
+    });
+    for (window_corner, page_frame, radius, edge) in [
+        (same(16.0), 0u8, 0.0, 16.0),
+        (same(16.0), 1, 15.0, 16.0),
+        (same(16.0), 4, 12.0, 16.0),
+        (same(16.0), 9, 7.0, 16.0),
+        (same(16.0), 12, 4.0, 16.0),
+        (same(26.0), 9, 17.0, 26.0),
+        (same(26.0), 12, 14.0, 26.0),
+        (full_screen, 9, 7.0, 0.0),
+        (full_screen, 0, 0.0, 0.0),
+        (None, 9, 7.0, 16.0),
     ] {
-        browser.host.set_window_corner_radius(window_radius);
+        browser.host.set_window_corner(window_corner);
         browser.act(
             cx,
             Action::UpdateSettings {
@@ -1351,20 +1358,22 @@ fn the_native_page_corner_nests_in_the_window_corner_at_every_page_frame(cx: &mu
             },
         );
         browser.redraw(cx);
-        let (inset, laid, corners) = browser
+        let (inset, laid, laid_edge, corners) = browser
             .handle
             .read_with(cx, |view, cx| {
                 let layout = view.chrome_layout().expect("laid out");
                 (
                     layout.frame.inset,
                     layout.frame.radius,
+                    layout.window_edge_radius,
                     view.natives.corners(&tab, cx).expect("the page is mounted"),
                 )
             })
             .expect("open");
-        let case = format!("window {window_radius:?} frame {page_frame}");
+        let case = format!("window {window_corner:?} frame {page_frame}");
         assert_eq!(inset, f32::from(page_frame), "{case}");
         assert_eq!(laid, radius, "{case}");
+        assert_eq!(laid_edge, edge, "{case}");
         assert_eq!(
             (corners.bottom_left, corners.bottom_right),
             (px(radius), px(radius)),

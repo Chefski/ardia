@@ -106,8 +106,9 @@ Measured materials (our own non-activating panels over solid backdrops; sRGB; ac
   split panes and the extension side panel sit `max(frame, 2)` apart, so two panes still read as two edge to edge.
   Docked beside the sidebar the card starts at the sidebar's edge for any frame up to 9 (the sidebar's rows keep their
   9 pt), and `frame - 9` past it above that. The page's corner is concentric with the window's (#7055): `max(0, R - frame)`, where R is the corner the window is
-  drawn with, read from its frame view (`cornerRadius`, 16 pt on macOS 27; 16 when it can't be read) and kept for
-  full screen. 0 edge to edge, where the window's own corner rounds the square page; 15 / 12 / 7 / 4 pt at 1 / 4 / 9
+  drawn with, read per window from AppKit's public `effectiveCornerRadii` (16 pt on macOS 27; 16 where it can't be
+  read, before macOS 27 and on Linux and Windows), each window keeping its last windowed corner for full screen. The
+  frame-0 split focus ring follows the window's current shape instead, so it goes square in native full screen. 0 edge to edge, where the window's own corner rounds the square page; 15 / 12 / 7 / 4 pt at 1 / 4 / 9
   / 12 on a 16 pt window. The peek's is `R - its side`, so its corners nest in the window's too. Native page masks,
   split panes and their focus ring, Little Ardia's bottom corners (its top corners keep at least 6 pt under the bar)
   and onboarding's mock window use the same formula (`PageFrame::concentric` in `crates/ardia-theme/src/layout.rs`). The traffic lights stay 21 pt below the

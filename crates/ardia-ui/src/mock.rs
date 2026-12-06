@@ -285,7 +285,7 @@ pub struct Staged {
 #[derive(Default)]
 struct Recorded {
     tracks_page_slots: bool,
-    window_corner_radius: Option<f32>,
+    window_corner: Option<crate::host::WindowCorner>,
     editing_pages: HashMap<TabId, Option<bool>>,
     page_slots: Vec<(TabId, ardia_engine::Rect)>,
     page_holes: Vec<(TabId, ardia_engine::PageHole)>,
@@ -773,8 +773,8 @@ impl MockUiHost {
             .insert(tab.clone(), editing);
     }
 
-    pub fn set_window_corner_radius(&self, radius: Option<f32>) {
-        self.recorded.lock().window_corner_radius = radius;
+    pub fn set_window_corner(&self, corner: Option<crate::host::WindowCorner>) {
+        self.recorded.lock().window_corner = corner;
     }
 
     pub fn set_native_views(
@@ -1403,8 +1403,8 @@ impl UiHost for MockUiHost {
         self.media.lock().shows_mini_player(&state, tab_id)
     }
 
-    fn window_corner_radius(&self, _window: &gpui::Window) -> Option<f32> {
-        self.recorded.lock().window_corner_radius
+    fn window_corner(&self, _window: &gpui::Window) -> Option<crate::host::WindowCorner> {
+        self.recorded.lock().window_corner
     }
 
     fn page_editing_text(&self, tab_id: &TabId) -> Option<bool> {

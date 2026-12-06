@@ -55,7 +55,7 @@ pub struct LittleArdiaWindowView {
     pub(crate) find: find::LittleFind,
     focus: FocusHandle,
     rename: Entity<TextInput>,
-    natives: NativeViews,
+    pub(crate) natives: NativeViews,
     pub(crate) backdrop: BackdropDriver,
     removed: bool,
     page_focus_parked: bool,
@@ -1126,8 +1126,9 @@ impl LittleArdiaWindowView {
         let (width, height) = crate::scale::logical_size(window.viewport_size());
         let inset = state.settings.page_frame_inset(false, false);
         let (card, _) = little_ardia_layout(width, height, inset);
-        let window_radius =
-            crate::window::layout::window_radius_in(self.host.window_corner_radius(window));
+        let window_corner =
+            crate::window::layout::window_corner_in(self.host.window_corner(window));
+        let window_radius = window_corner.windowed;
         let radius = ardia_theme::layout::PageFrame::concentric(inset, window_radius).radius;
         let now = Instant::now();
         let zoom = self.zoom.value(now);
@@ -1221,6 +1222,7 @@ impl LittleArdiaWindowView {
             has_sidebar: false,
             field_hidden: false,
             window_radius,
+            window_edge_radius: window_corner.current,
         });
         let layout = ChromeLayout {
             card,

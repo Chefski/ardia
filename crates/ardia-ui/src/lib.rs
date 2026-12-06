@@ -49,7 +49,7 @@ pub use host::{
     DownloadSettings, HostTabView, LoginItemState, NativeMenuItem, OnboardingRecord,
     OnboardingSystem, OnboardingSystemChoice, OpenWindowTarget, PageCommand, PluginRow,
     ProfileFlagKind, ProfileFlags, TextPrompt, ThemePresetEvent, UiHost, UtilityWindowKind,
-    bind_global_keybindings,
+    WindowCorner, bind_global_keybindings,
 };
 pub use mock::{HostCall, MockUiHost};
 pub use pages::InternalPage;

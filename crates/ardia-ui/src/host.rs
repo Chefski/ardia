@@ -22,6 +22,21 @@ pub struct HostTabView {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowCorner {
+    pub current: f32,
+    pub windowed: f32,
+}
+
+impl WindowCorner {
+    pub const fn same(radius: f32) -> Self {
+        WindowCorner {
+            current: radius,
+            windowed: radius,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RetiringPage {
     pub view: NativeViewHandle,
     pub above: bool,
@@ -231,7 +246,7 @@ pub trait UiHost: Send + Sync + 'static {
         false
     }
 
-    fn window_corner_radius(&self, _window: &gpui::Window) -> Option<f32> {
+    fn window_corner(&self, _window: &gpui::Window) -> Option<WindowCorner> {
         None
     }
 
