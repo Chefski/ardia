@@ -389,7 +389,7 @@ fn a_tab_from_another_profile_offers_no_pane(cx: &mut TestAppContext) {
         browser,
         left,
         right,
-        ..
+        loose,
     } = split_with_a_loose_tab(cx, 2);
     let home = browser
         .state()
@@ -449,6 +449,10 @@ fn a_tab_from_another_profile_offers_no_pane(cx: &mut TestAppContext) {
             crate::window::layout::Rect::new(504.0, 0.0, 496.0, page.h),
         ),
     ];
+    assert!(
+        crate::content::split_view::drop_rules(&ctx, &panes, &loose).is_some(),
+        "a tab of the window's own profile is offered the panes"
+    );
     assert!(crate::content::split_view::drop_rules(&ctx, &panes, &stranger).is_none());
     let refused = crate::UiHost::store(&*browser.host).dispatch(Action::PutTabInPane {
         pane: left,
