@@ -764,13 +764,16 @@ mod tests {
             &LinkSource::default(),
             Batch::SINGLE,
         );
-        assert_eq!(revalidated(&s, plan.clone()), plan);
-        act(
-            &mut s,
-            Action::CloseWindow {
+        assert_eq!(
+            plan,
+            LinkPlan::NewTab {
                 window: private.clone(),
-            },
+                profile: private_profile.clone(),
+                group: None
+            }
         );
+        assert_eq!(revalidated(&s, plan.clone()), plan);
+        act(&mut s, Action::CloseWindow { window: private });
         assert_eq!(
             revalidated(&s, plan),
             LinkPlan::NewWindow {
