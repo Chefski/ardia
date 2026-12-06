@@ -1376,6 +1376,7 @@ fn split_pane(
             .into_any_element()
     };
     let pressed = fill.pressed;
+    let defer_pick = c.layout.peek.is_some() || shows_another_split(c, &tab.id);
     let chip = div()
         .id(row_id("pane", tab.id.as_str()))
         .debug_selector({
@@ -1400,10 +1401,8 @@ fn split_pane(
                 row_look::set_hovered(&hover_key, &item, *hovered, redraw, window, cx)
             },
         ))
-        .on_mouse_down(MouseButton::Left, pick(c, tab, c.layout.peek.is_some()))
-        .when(c.layout.peek.is_some(), |row| {
-            row.on_click(pick_on_click(c, tab))
-        })
+        .on_mouse_down(MouseButton::Left, pick(c, tab, defer_pick))
+        .when(defer_pick, |row| row.on_click(pick_on_click(c, tab)))
         .on_mouse_up(MouseButton::Left, |_, _, _| {
             crate::press_telemetry::note_press_released()
         })

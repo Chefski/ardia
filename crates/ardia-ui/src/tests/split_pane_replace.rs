@@ -389,19 +389,59 @@ fn a_tab_from_another_profile_offers_no_pane(cx: &mut TestAppContext) {
         browser,
         left,
         right,
-        loose,
+        ..
     } = split_with_a_loose_tab(cx, 2);
+    let home = browser
+        .state()
+        .window(browser.window.as_str())
+        .expect("window")
+        .profile_id
+        .clone();
+    browser.act(
+        cx,
+        Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        },
+    );
+    let work = browser
+        .state()
+        .profile_order
+        .iter()
+        .find(|p| **p != home)
+        .cloned()
+        .expect("the work profile");
+    browser.act(
+        cx,
+        Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: work.clone(),
+        },
+    );
+    let stranger = browser.new_tab(cx, "https://work.test/");
+    browser.act(
+        cx,
+        Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: home,
+        },
+    );
     let state = browser.state();
     let window = state
         .window(browser.window.as_str())
         .expect("window")
         .clone();
-    let mut ctx = crate::content::split_view::DropContext::new(&state, &window);
-    ctx.droppable.remove(&loose);
+    assert!(window.tab_ids.contains(&stranger), "the window holds it");
+    assert_eq!(
+        state.tab(stranger.as_str()).map(|t| t.profile_id.clone()),
+        Some(work)
+    );
+    let ctx = crate::content::split_view::DropContext::new(&state, &window);
     let page = crate::window::layout::Rect::new(0.0, 0.0, 1000.0, 600.0);
     let panes = vec![
         (
-            left,
+            left.clone(),
             crate::window::layout::Rect::new(0.0, 0.0, 496.0, page.h),
         ),
         (
@@ -409,5 +449,255 @@ fn a_tab_from_another_profile_offers_no_pane(cx: &mut TestAppContext) {
             crate::window::layout::Rect::new(504.0, 0.0, 496.0, page.h),
         ),
     ];
-    assert!(crate::content::split_view::drop_rules(&ctx, &panes, &loose).is_none());
+    assert!(crate::content::split_view::drop_rules(&ctx, &panes, &stranger).is_none());
+    let refused = crate::UiHost::store(&*browser.host).dispatch(Action::PutTabInPane {
+        pane: left,
+        tab: stranger,
+    });
+    assert!(
+        refused.is_err(),
+        "the store refuses a pane from another profile"
+    );
+}
+
+fn two_splits(cx: &mut TestAppContext, source: usize) -> (Browser, Vec<TabId>, Vec<TabId>) {
+    let browser = Browser::open(cx);
+    let shown = vec![browser.active(), browser.new_tab(cx, "https://a2.test/")];
+    let other: Vec<TabId> = (0..source)
+        .map(|i| browser.new_tab(cx, &format!("https://b{i}.test/")))
+        .collect();
+    for tabs in [&shown, &other] {
+        browser.act(
+            cx,
+            Action::SplitTabs {
+                tabs: tabs.clone(),
+                orientation: Orientation::Horizontal,
+            },
+        );
+    }
+    browser.act(
+        cx,
+        Action::ActivateTab {
+            tab: shown[0].clone(),
+        },
+    );
+    browser.redraw(cx);
+    browser.settle_rows(cx);
+    (browser, shown, other)
+}
+
+fn a_pane_from_another_split_takes_a_pane(cx: &mut TestAppContext, source: usize) {
+    let (browser, shown, other) = two_splits(cx, source);
+    let windows_before = windows(&browser);
+    let target = pane_middle(&browser, cx, 1, 2);
+    let start = chip(&browser, cx, &other[0]);
+    hover_from(&browser, cx, start, &other[0], target).expect("the replace highlight");
+    release_at(&browser, cx, target);
+    assert_eq!(
+        panes(&browser, &shown[0]),
+        vec![shown[0].clone(), other[0].clone()]
+    );
+    assert!(listed(&browser, &shown[1]));
+    assert!(browser.state().split_of(shown[1].as_str()).is_none());
+    let rest = if source > 2 {
+        other[1..].to_vec()
+    } else {
+        Vec::new()
+    };
+    assert_eq!(
+        panes(&browser, &other[1]),
+        rest,
+        "the source split keeps the rest"
+    );
+    assert!(listed(&browser, &other[1]));
+    assert_eq!(windows(&browser), windows_before, "no window tears off");
+}
+
+#[gpui::test]
+fn a_pane_from_another_two_pane_split_takes_a_pane(cx: &mut TestAppContext) {
+    a_pane_from_another_split_takes_a_pane(cx, 2);
+}
+
+#[gpui::test]
+fn a_pane_from_another_three_pane_split_takes_a_pane(cx: &mut TestAppContext) {
+    a_pane_from_another_split_takes_a_pane(cx, 3);
+}
+
+#[gpui::test]
+fn a_release_on_a_full_split_divider_neither_replaces_nor_tears_off(cx: &mut TestAppContext) {
+    let Split {
+        browser,
+        left,
+        loose,
+        ..
+    } = split_with_a_loose_tab(cx, ardia_state::splits::MAX_SPLIT_PANES);
+    let full = panes(&browser, &left);
+    let (windows_before, tabs_before) = (windows(&browser), browser.tab_count());
+    let handle = browser
+        .bounds(cx, "split-handle-0")
+        .expect("the first divider");
+    let page = browser.bounds(cx, "split-view").expect("the split");
+    let divider = point(handle.center().x, page.center().y);
+    hover_row_over(&browser, cx, &loose, divider);
+    release_at(&browser, cx, divider);
+    assert_eq!(panes(&browser, &left), full);
+    assert!(browser.state().split_of(loose.as_str()).is_none());
+    assert_eq!(windows(&browser), windows_before, "no window tears off");
+    assert_eq!(browser.tab_count(), tabs_before);
+}
+
+fn order(browser: &Browser) -> Vec<TabId> {
+    browser
+        .state()
+        .window(browser.window.as_str())
+        .map(|w| w.tab_ids.clone())
+        .unwrap_or_default()
+}
+
+#[gpui::test]
+fn a_tab_put_in_a_pane_leaves_the_split_where_it_was(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let incoming = browser.active();
+    let unrelated = browser.new_tab(cx, "https://unrelated.test/");
+    let a = browser.new_tab(cx, "https://a.test/");
+    let b = browser.new_tab(cx, "https://b.test/");
+    browser.act(
+        cx,
+        Action::SplitTabs {
+            tabs: vec![a.clone(), b.clone()],
+            orientation: Orientation::Horizontal,
+        },
+    );
+    assert_eq!(
+        order(&browser),
+        vec![incoming.clone(), unrelated.clone(), a.clone(), b.clone()]
+    );
+    browser.act(
+        cx,
+        Action::PutTabInPane {
+            pane: a.clone(),
+            tab: incoming.clone(),
+        },
+    );
+    assert_eq!(panes(&browser, &b), vec![incoming.clone(), b.clone()]);
+    assert_eq!(order(&browser), vec![unrelated, incoming, b, a]);
+}
+
+#[gpui::test]
+fn a_tab_put_in_a_pane_of_a_folder_leaves_the_folder_where_it_was(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let incoming = browser.active();
+    let unrelated = browser.new_tab(cx, "https://unrelated.test/");
+    let a = browser.new_tab(cx, "https://a.test/");
+    let b = browser.new_tab(cx, "https://b.test/");
+    browser.act(
+        cx,
+        Action::CreateGroup {
+            tabs: vec![a.clone(), b.clone()],
+            name: "Folder".to_owned(),
+        },
+    );
+    browser.act(
+        cx,
+        Action::SplitTabs {
+            tabs: vec![a.clone(), b.clone()],
+            orientation: Orientation::Horizontal,
+        },
+    );
+    let folder = browser
+        .state()
+        .group_of(a.as_str())
+        .map(|g| g.id.clone())
+        .expect("a folder");
+    let before = order(&browser);
+    assert_eq!(before.first(), Some(&incoming));
+    browser.act(
+        cx,
+        Action::PutTabInPane {
+            pane: a.clone(),
+            tab: incoming.clone(),
+        },
+    );
+    assert_eq!(panes(&browser, &b), vec![incoming.clone(), b.clone()]);
+    let after = order(&browser);
+    assert_eq!(
+        after[0], unrelated,
+        "the folder stays below the unrelated tab"
+    );
+    let state = browser.state();
+    for tab in [&incoming, &b, &a] {
+        assert_eq!(
+            state.group_of(tab.as_str()).map(|g| g.id.clone()).as_ref(),
+            Some(&folder),
+            "{tab:?} stays in the folder"
+        );
+    }
+}
+
+fn picks(sharing: &crate::tests::sharing::Sharing) -> u64 {
+    ardia_telemetry::counts::take(sharing.on.as_ref())
+        .get("tab_strip_picks")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0)
+}
+
+fn strip_chip(browser: &Browser, cx: &mut TestAppContext, tab: &TabId) -> Bounds<Pixels> {
+    browser
+        .bounds(cx, Box::leak(format!("strip-tab:{tab}").into_boxed_str()))
+        .expect("the strip chip")
+}
+
+#[gpui::test]
+fn a_strip_tab_clicked_beside_a_split_counts_its_pick_and_guards_its_close(
+    cx: &mut TestAppContext,
+) {
+    let sharing = crate::tests::sharing::on("split-replace-strip-pick");
+    let Split {
+        browser,
+        loose,
+        right,
+        left,
+    } = split_with_a_loose_tab(cx, 2);
+    browser.act(
+        cx,
+        Action::SetTabLayout {
+            window: Some(browser.window.clone()),
+            layout: ardia_state::model::TabLayout::Top,
+        },
+    );
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("tabStripMode", "classic"),
+            from_sync: false,
+        },
+    );
+    browser.redraw(cx);
+    let _ = picks(&sharing);
+    let dragged = browser.new_tab(cx, "https://dragged.test/");
+    browser.act(cx, Action::ActivateTab { tab: left.clone() });
+    browser.redraw(cx);
+    let target = pane_middle(&browser, cx, 1, 2);
+    let start = strip_chip(&browser, cx, &dragged).center();
+    hover_from(&browser, cx, start, &dragged, target).expect("the replace highlight");
+    release_at(&browser, cx, target);
+    assert_eq!(panes(&browser, &left), vec![left.clone(), dragged.clone()]);
+    assert!(listed(&browser, &right));
+    assert_eq!(picks(&sharing), 0, "a drag is not a pick");
+    browser.redraw(cx);
+    let chip = strip_chip(&browser, cx, &loose).center();
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_click(chip, Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(browser.active(), loose, "the click picks the tab");
+    assert_eq!(picks(&sharing), 1, "the click counts as a strip pick");
+    assert!(
+        crate::sidebar::tab_strip::switched_by_press_within(
+            browser.window.as_str(),
+            &loose,
+            crate::sidebar::tab_strip::CLOSE_AFTER_SELECT,
+            chip,
+        ),
+        "a close click right after the pick is ignored"
+    );
 }

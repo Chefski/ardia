@@ -896,10 +896,6 @@ impl PaneLanding {
         self.land_on_pane(tab, window, cx);
     }
 
-    fn shows_pane(&self, tab: &TabId) -> bool {
-        self.panes.len() > 1 && self.panes.iter().any(|(pane, _)| pane == tab)
-    }
-
     fn release_held(&self, cx: &mut App) -> (Option<PaneDrop>, bool) {
         let released = {
             let held = self.held.read(cx);
@@ -924,7 +920,7 @@ impl PaneLanding {
         crate::primitives::haptics::tick_for_swaps(&actions);
         if !actions.is_empty() {
             self.emit.send(Msg::Stores(actions), window, cx);
-        } else if on_page && self.tears_off && self.ctx.recent.len() > 1 && !self.shows_pane(tab) {
+        } else if on_page && self.tears_off && self.ctx.recent.len() > 1 && self.panes.len() <= 1 {
             self.emit.send(
                 Msg::TearOff {
                     tabs: vec![tab.clone()],

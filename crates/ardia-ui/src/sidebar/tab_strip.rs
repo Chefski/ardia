@@ -468,7 +468,30 @@ fn press_handlers_in(
     let ghost_window_id = c.window.id.clone();
     let payload = drag_payload(c, tab);
     let defer_pick = crate::sidebar::tab_row::shows_another_split(c, &tab.id);
-    let deferred_pick = crate::sidebar::tab_row::pick_on_click(c, tab);
+    let deferred_pick = {
+        let emit = c.emit.clone();
+        let id = tab.id.clone();
+        let window_key = c.window.id.as_str().to_owned();
+        let pick_window = c.window.id.clone();
+        move |event: &gpui::ClickEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
+            if let gpui::ClickEvent::Mouse(click) = event {
+                if !crate::sidebar::tab_row::plain_press(&click.down) {
+                    return;
+                }
+                note_switch_press(&window_key, &id, click.up.position);
+                crate::sidebar::strip_counts::note_pick(&pick_window, std::time::Instant::now());
+            }
+            emit.send(
+                Msg::PickTab {
+                    tab: id.clone(),
+                    toggle: false,
+                    range: false,
+                },
+                window,
+                cx,
+            );
+        }
+    };
     this.child(crate::sidebar::strip_hover::anchor_probe(
         c.window.id.as_str(),
         &tab.id,

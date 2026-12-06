@@ -399,6 +399,9 @@ impl Tx<'_> {
         self.join_lane(pane, std::slice::from_ref(&incoming));
         self.fill_pane(&split, pane, &incoming)?;
         let window = held.window_id.clone();
+        if !held.pin.as_ref().is_some_and(TabPin::is_tile) {
+            self.take_pane_slot(&window, &incoming, pane);
+        }
         self.reorder_window(&window);
         if self.order_tabs_as_panes(&window, &split) {
             self.reorder_window(&window);
@@ -406,6 +409,22 @@ impl Tx<'_> {
         self.out.split = Some(split);
         self.activate(&incoming);
         Ok(())
+    }
+
+    fn take_pane_slot(&mut self, window: &WindowId, tab: &TabId, pane: &TabId) {
+        let Some(w) = self.s.windows.get(window) else {
+            return;
+        };
+        let mut order: Vec<TabId> = w.tab_ids.iter().filter(|t| *t != tab).cloned().collect();
+        let Some(at) = order.iter().position(|t| t == pane) else {
+            return;
+        };
+        order.insert(at, tab.clone());
+        if order != w.tab_ids
+            && let Some(w) = self.window_mut(window)
+        {
+            w.tab_ids = order;
+        }
     }
 
     fn pane_taker(&self, pane: &TabId, tab: &TabId) -> Result<(SplitId, Arc<Tab>), ActionError> {
