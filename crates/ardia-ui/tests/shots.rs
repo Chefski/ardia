@@ -770,6 +770,61 @@ mod mac {
         drive(&mut shot, "pinned-folder-open", steps, 260, 420);
     }
 
+    fn shoot_split_top_apps() {
+        for appearance in ["light", "dark"] {
+            let mut tabs: Vec<TabId> = Vec::new();
+            let mut shot = Shot::open(|host, window| {
+                host.dispatch(Action::UpdateSettings {
+                    patch: SettingsPatch::new().set("appearance", appearance),
+                    from_sync: false,
+                });
+                for (url, title) in [
+                    ("https://mail.example/", "Mail"),
+                    ("https://chat.example/a", "Chat"),
+                    ("https://chat.example/b", "Chat"),
+                    ("https://notes.example/", "Notes"),
+                ] {
+                    let tab = host
+                        .store()
+                        .dispatch(Action::NewTab {
+                            window: window.clone(),
+                            tab: NewTab {
+                                url: Some(url.into()),
+                                ..NewTab::default()
+                            },
+                        })
+                        .expect("a new tab")
+                        .tab
+                        .expect("a tab id");
+                    host.dispatch(Action::UpdatePage {
+                        tab: tab.clone(),
+                        update: ardia_state::actions::PageUpdate {
+                            title: Some(title.into()),
+                            ..Default::default()
+                        },
+                    });
+                    tabs.push(tab);
+                }
+            });
+            for tab in &tabs[..3] {
+                shot.act(Action::SetPin {
+                    tab: tab.clone(),
+                    pin: Some(ardia_state::model::TabPin::TILE),
+                });
+            }
+            shot.act(Action::SplitTabs {
+                tabs: vec![tabs[1].clone(), tabs[2].clone()],
+                orientation: ardia_state::model::Orientation::Horizontal,
+            });
+            for (focus, label) in [(1, "left-focused"), (2, "right-focused"), (3, "other-page")] {
+                shot.act(Action::ActivateTab {
+                    tab: tabs[focus].clone(),
+                });
+                shot.save(&format!("split-top-apps-{appearance}-{label}"), 0, 240);
+            }
+        }
+    }
+
     fn shoot_grouping_across_a_nested_group() {
         let mut shot = Shot::open(|host, window| {
             let tabs = titled_tabs(host, window, 4);
@@ -1153,6 +1208,7 @@ mod mac {
             ("split-pane-reorder", film_a_split_pane_reordered),
             ("split-pane-drag-out", film_a_split_pane_dragged_out),
             ("tab-switcher-split", shoot_the_tab_switcher_over_a_split),
+            ("split-top-apps", shoot_split_top_apps),
             ("pinned-folder-open", film_a_pinned_folder_opening),
             ("top-app-split", film_a_top_app_dragged_into_split_view),
             (
