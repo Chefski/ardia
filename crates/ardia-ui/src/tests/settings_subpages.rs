@@ -153,6 +153,38 @@ fn open_unlocked_password_sheet(
 }
 
 #[gpui::test]
+fn the_passwords_search_clears_when_settings_is_left_and_reopened(cx: &mut TestAppContext) {
+    use crate::tests::support::{activate, bring_forward, other_window};
+    let (_, handle, _) = open_unlocked_password_sheet(cx);
+    let browser = other_window(cx);
+    activate(cx, handle.into());
+    click(cx, handle.into(), "passwords-search");
+    cx.simulate_input(handle.into(), "git");
+    cx.run_until_parked();
+    let query = |cx: &mut TestAppContext| {
+        handle
+            .read_with(cx, |view, cx| {
+                (
+                    view.sub.query.clone(),
+                    view.sub
+                        .search
+                        .as_ref()
+                        .map(|search| search.read(cx).text().to_owned()),
+                )
+            })
+            .expect("open")
+    };
+    assert_eq!(query(cx), ("git".to_owned(), Some("git".to_owned())));
+    activate(cx, browser);
+    assert!(bring_forward(cx, handle.into()));
+    assert_eq!(query(cx), (String::new(), Some(String::new())));
+    assert_eq!(detail(cx, handle), Some(Detail::Passwords));
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-z"));
+    cx.run_until_parked();
+    assert_eq!(query(cx), (String::new(), Some(String::new())));
+}
+
+#[gpui::test]
 fn relocking_closes_the_password_sheet_and_forgets_the_password(cx: &mut TestAppContext) {
     let (host, handle, profile) = open_unlocked_password_sheet(cx);
     host.reply_to_settings("RevealPassword", json!({"password": "hunter2"}));

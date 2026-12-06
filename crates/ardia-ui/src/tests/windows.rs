@@ -858,47 +858,28 @@ fn opening_settings_to_a_pane_drops_the_search_and_counts_it(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn settings_brought_forward_from_behind_a_window_drops_the_old_search(cx: &mut TestAppContext) {
-    struct Browser;
-    impl gpui::Render for Browser {
-        fn render(
-            &mut self,
-            _: &mut gpui::Window,
-            _: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
-            gpui::div()
-        }
-    }
-    let activate = |cx: &mut TestAppContext, window: gpui::AnyWindowHandle| {
-        cx.update(|cx| {
-            window
-                .update(cx, |_, window, _| window.activate_window())
-                .expect("open")
-        });
-        cx.run_until_parked();
-    };
-    let bring_forward = |cx: &mut TestAppContext, window: gpui::AnyWindowHandle| {
-        let alive = cx.update(|cx| crate::bring_forward_utility(window, true, cx));
-        cx.run_until_parked();
-        alive
-    };
+fn settings_brought_forward_after_being_left_drops_the_old_search(cx: &mut TestAppContext) {
+    use crate::tests::support::{activate, bring_forward, other_window};
     let (_, handle) = settings(cx);
-    let browser: gpui::AnyWindowHandle = cx.add_window(|_, _| Browser).into();
-    activate(cx, handle.into());
-    click(cx, handle.into(), "settings-search");
-    cx.simulate_input(handle.into(), "borderless");
-    cx.run_until_parked();
+    let browser = other_window(cx);
     let search = |cx: &mut TestAppContext| {
         handle
             .read_with(cx, |view, cx| view.search_text(cx).to_owned())
             .expect("open")
     };
+    let type_search = |cx: &mut TestAppContext, text: &str| {
+        click(cx, handle.into(), "settings-search");
+        cx.simulate_input(handle.into(), text);
+        cx.run_until_parked();
+    };
+    activate(cx, handle.into());
+    type_search(cx, "borderless");
 
     assert!(bring_forward(cx, handle.into()));
     assert_eq!(
         search(cx),
         "borderless",
-        "asking for Settings while it is in front keeps what is being typed"
+        "asking for Settings while it is in front and in use keeps the search"
     );
     assert!(bounds(cx, handle.into(), "settings-pane:General").is_none());
 
@@ -907,6 +888,31 @@ fn settings_brought_forward_from_behind_a_window_drops_the_old_search(cx: &mut T
     assert_eq!(search(cx), "");
     assert!(bounds(cx, handle.into(), "settings-pane:General").is_some());
     assert_eq!(cx.update(|cx| cx.active_window()), Some(handle.into()));
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-z"));
+    cx.run_until_parked();
+    assert_eq!(search(cx), "", "undo can't bring a cleared search back");
+
+    type_search(cx, "dark");
+    activate(cx, browser);
+    activate(cx, handle.into());
+    assert!(bring_forward(cx, handle.into()));
+    assert_eq!(
+        search(cx),
+        "",
+        "Settings made key again by coming back to Ardia still counts as left"
+    );
+
+    type_search(cx, "tab");
+    activate(cx, browser);
+    activate(cx, handle.into());
+    cx.simulate_input(handle.into(), "s");
+    cx.run_until_parked();
+    assert!(bring_forward(cx, handle.into()));
+    assert_eq!(
+        search(cx),
+        "tabs",
+        "typing after coming back puts it in use"
+    );
 
     cx.update(|cx| {
         handle
@@ -918,9 +924,14 @@ fn settings_brought_forward_from_behind_a_window_drops_the_old_search(cx: &mut T
 }
 
 #[gpui::test]
-fn a_switch_flipped_mid_search_keeps_the_search_until_settings_reopens(cx: &mut TestAppContext) {
+fn a_switch_flipped_mid_search_keeps_the_search_until_settings_is_left_and_reopened(
+    cx: &mut TestAppContext,
+) {
+    use crate::tests::support::{activate, bring_forward, other_window};
     let sharing = super::usage_sharing::sharing_on("settings-reopen-clears-search");
     let (host, handle) = settings(cx);
+    let browser = other_window(cx);
+    activate(cx, handle.into());
     click(cx, handle.into(), "settings-pane:Shortcuts");
     click(cx, handle.into(), "shortcuts-search");
     cx.simulate_input(handle.into(), "tab");
@@ -948,16 +959,17 @@ fn a_switch_flipped_mid_search_keeps_the_search_until_settings_reopens(cx: &mut 
     assert_eq!(texts(cx), ("outlines".to_owned(), "tab".to_owned()));
     assert!(bounds(cx, handle.into(), "settings-pane:General").is_none());
     let _ = sharing.taken();
-    handle
-        .update(cx, |view, _, cx| view.reopen(cx))
-        .expect("open");
-    cx.run_until_parked();
+    assert!(bring_forward(cx, handle.into()));
+    assert_eq!(texts(cx), ("outlines".to_owned(), "tab".to_owned()));
+    assert_eq!(sharing.take_one("settings_reopens_cleared_search"), 0);
+
+    activate(cx, browser);
+    assert!(bring_forward(cx, handle.into()));
     assert_eq!(texts(cx), (String::new(), String::new()));
     assert!(bounds(cx, handle.into(), "settings-pane:General").is_some());
     assert_eq!(sharing.take_one("settings_reopens_cleared_search"), 1);
-    handle
-        .update(cx, |view, _, cx| view.reopen(cx))
-        .expect("open");
+    activate(cx, browser);
+    assert!(bring_forward(cx, handle.into()));
     assert_eq!(sharing.take_one("settings_reopens_cleared_search"), 0);
 }
 

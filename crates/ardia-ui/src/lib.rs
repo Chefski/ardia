@@ -240,10 +240,8 @@ fn open_settings(
 pub fn bring_forward_utility(handle: AnyWindowHandle, activate: bool, cx: &mut App) -> bool {
     handle
         .update(cx, |view, window, cx| {
-            if !window.is_window_active()
-                && let Ok(settings) = view.downcast::<settings::SettingsWindowView>()
-            {
-                settings.update(cx, |settings, cx| settings.reopen(cx));
+            if let Ok(settings) = view.downcast::<settings::SettingsWindowView>() {
+                settings.update(cx, |settings, cx| settings.reopen(window, cx));
             }
             if activate {
                 window.activate_window();

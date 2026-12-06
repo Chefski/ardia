@@ -1386,6 +1386,11 @@ impl TextInput {
         cx.notify();
     }
 
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.set_text("", false, cx);
+        self.history.clear();
+    }
+
     pub fn set_completion(&mut self, suffix: &str, cx: &mut Context<Self>) {
         let typed_end = if self.completion {
             self.selection.start
