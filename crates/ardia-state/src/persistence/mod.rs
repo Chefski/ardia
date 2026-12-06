@@ -181,12 +181,15 @@ fn create_private_root(root: &Path) -> io::Result<()> {
     {
         fs::create_dir_all(parent)?;
     }
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let builder = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut builder = fs::DirBuilder::new();
         builder.mode(PRIVATE_FOLDER_MODE);
-    }
+        builder
+    };
+    #[cfg(not(unix))]
+    let builder = fs::DirBuilder::new();
     match builder.create(root) {
         Err(problem) if problem.kind() != io::ErrorKind::AlreadyExists => Err(problem),
         _ => Ok(()),

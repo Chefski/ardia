@@ -288,6 +288,7 @@ mod tests {
             &["--enable-logging"][..],
             &["https://example.com/"][..],
             &["--disable-gpu", "https://example.com/"][..],
+            &["", "https://example.com/"][..],
         ] {
             let mut typed = launcher.clone();
             typed.extend(extra.iter().map(|arg| (*arg).to_owned()));

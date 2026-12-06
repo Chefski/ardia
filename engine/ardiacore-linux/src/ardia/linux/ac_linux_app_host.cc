@@ -2029,10 +2029,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
   static base::ListValue LaunchArgsList() {
     base::ListValue launch_args;
     for (const std::string& argument : LinuxLaunchArgs()) {
-      if (!base::IsStringUTF8(argument)) {
-        return base::ListValue();
-      }
-      launch_args.Append(argument);
+      launch_args.Append(base::IsStringUTF8AllowingNoncharacters(argument)
+                             ? argument
+                             : base::UTF16ToUTF8(base::UTF8ToUTF16(argument)));
     }
     return launch_args;
   }
