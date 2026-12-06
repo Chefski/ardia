@@ -485,7 +485,7 @@ the data dir (`air-traffic.json`, version 2: an ordered `rules` list and a `fall
   time). With no Everything Else choice the link takes Ardia's usual routing. When the front browser window is
   Incognito as the link arrives, an `http`/`https` link no rule or hook took opens as a tab in that window instead of
   Everything Else, Little Ardia or the usual routing (Dia's behaviour, #7006); `file:` and app links keep the usual
-  routing. The window is noted before any hook is asked, so if it closes while a hook decides or before the link
+  routing. The window is noted once for a whole batch, before any hook is asked or any of its links opens (so a rule opening an earlier link in a regular window doesn't pull the rest out of Incognito), and if it closes while a hook decides or before the link
   lands, the link opens in a new Incognito window of the same profile, never a regular one, and the rest of its batch
   joins that window; if that profile was deleted meanwhile, the link is dropped.
 - **A rule** is `from` (an app by bundle id, or by name when it has none; `null` is any app), a link condition (`any`,

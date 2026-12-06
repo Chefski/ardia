@@ -1319,6 +1319,48 @@ mod tests {
         }
 
         #[test]
+        fn a_batch_keeps_the_incognito_window_it_arrived_to_after_a_rule_opens_a_regular_one() {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let app = app(tabs_in_main_windows());
+            app.dispatch_action(Action::SetAirTraffic {
+                config: ardia_state::air_traffic::AirTrafficConfig::from_value(
+                    &serde_json::json!({
+                        "version": 2,
+                        "rules": [{
+                            "id": "r1",
+                            "enabled": true,
+                            "from": null,
+                            "when": {"kind": "site", "host": "rule.test"},
+                            "open": "window",
+                            "profileId": null
+                        }]
+                    }),
+                ),
+            })
+            .unwrap();
+            let private = app
+                .dispatch_action(Action::OpenWindow {
+                    kind: WindowKind::Incognito,
+                    profile: None,
+                    url: None,
+                    frame: None,
+                })
+                .unwrap()
+                .window
+                .unwrap();
+            settle(&app);
+            app.queue_urls(["https://rule.test/a", "https://free.test/b"].map(str::to_owned));
+            settle(&app);
+            assert!(urls(&app).contains(&"https://rule.test/a".to_owned()));
+            assert!(
+                tabs_in(&app, &private).contains(&("https://free.test/b".to_owned(), true)),
+                "{:?}",
+                tabs_in(&app, &private)
+            );
+            assert!(!urls(&app).contains(&"https://free.test/b".to_owned()));
+        }
+
+        #[test]
         fn little_ardia_takes_only_a_single_web_link() {
             let _scope = crate::control_scope::ControlScope::isolated();
             let app = app(SettingsPatch::new().set("openLinksInLittleArdia", true));

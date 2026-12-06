@@ -1429,8 +1429,11 @@ impl AppCoordinator {
             for job in jobs {
                 job(self);
             }
+            let front_incognito = (!urls.is_empty())
+                .then(|| crate::links::front_incognito(&self.store.snapshot()))
+                .flatten();
             for url in urls {
-                url.run(|(url, batch)| self.open_url_at(&url, batch));
+                url.run(|(url, batch)| self.open_url_seen(&url, batch, front_incognito.clone()));
             }
             let needs_reconcile = dirty
                 || had_jobs_or_urls
@@ -2424,6 +2427,16 @@ impl AppCoordinator {
     }
 
     pub fn open_url_at(&self, url: &str, batch: Batch) -> bool {
+        let front_incognito = crate::links::front_incognito(&self.store.snapshot());
+        self.open_url_seen(url, batch, front_incognito)
+    }
+
+    pub(crate) fn open_url_seen(
+        &self,
+        url: &str,
+        batch: Batch,
+        front_incognito: Option<crate::links::FrontIncognito>,
+    ) -> bool {
         let state = self.store.snapshot();
         let scripted =
             state.settings.allow_javascript_from_apple_events && crate::links::runs_javascript(url);
@@ -2441,7 +2454,6 @@ impl AppCoordinator {
             crate::link_sources::note(dir, &source);
         }
         let return_to = crate::little_handoff::app_for_link(source.bundle_id.as_deref());
-        let front_incognito = crate::links::front_incognito(&state);
         drop(state);
         let ask = crate::control_decide::OpeningAsk {
             url: url.clone(),

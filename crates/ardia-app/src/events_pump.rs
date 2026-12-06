@@ -1151,8 +1151,13 @@ impl AppCoordinator {
                 }
                 let len = urls.len();
                 let id = self.new_link_batch();
+                let front_incognito = crate::links::front_incognito(&self.store.snapshot());
                 for (index, url) in urls.iter().enumerate() {
-                    self.open_url_at(url, crate::links::Batch { index, len, id });
+                    self.open_url_seen(
+                        url,
+                        crate::links::Batch { index, len, id },
+                        front_incognito.clone(),
+                    );
                 }
             }
             EngineEvent::ContinuedActivity { url } => {
