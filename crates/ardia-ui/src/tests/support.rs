@@ -325,3 +325,34 @@ pub fn release(visual: &mut VisualTestContext, at: gpui::Point<Pixels>) {
     visual.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::none());
     visual.run_until_parked();
 }
+
+struct OtherWindow;
+
+impl gpui::Render for OtherWindow {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        gpui::div()
+    }
+}
+
+pub fn other_window(cx: &mut TestAppContext) -> gpui::AnyWindowHandle {
+    cx.add_window(|_, _| OtherWindow).into()
+}
+
+pub fn activate(cx: &mut TestAppContext, window: gpui::AnyWindowHandle) {
+    cx.update(|cx| {
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .expect("the window is open")
+    });
+    cx.run_until_parked();
+}
+
+pub fn bring_forward(cx: &mut TestAppContext, window: gpui::AnyWindowHandle) -> bool {
+    let alive = cx.update(|cx| crate::bring_forward_utility(window, true, cx));
+    cx.run_until_parked();
+    alive
+}

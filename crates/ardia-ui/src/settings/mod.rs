@@ -247,6 +247,7 @@ pub struct SettingsWindowView {
     restoring_scroll: Option<(gpui::Pixels, Option<ardia_telemetry::Consent>)>,
     pub(crate) backdrop: BackdropDriver,
     window_active: bool,
+    away: bool,
     holding_theme_key_look: bool,
     interceptor: Option<Subscription>,
     _store: StoreLink,
@@ -320,6 +321,9 @@ impl SettingsWindowView {
             cx.observe_window_activation(window, |this, window, cx| {
                 this.report_pane(window.is_window_active());
                 this.window_active = crate::window::looks_active(window);
+                if !window.is_window_active() {
+                    this.away = true;
+                }
                 this.sync_theme_key_look(cx);
                 if !window.is_window_active() {
                     this.stop_recording(cx);
@@ -421,6 +425,7 @@ impl SettingsWindowView {
             restoring_scroll: None,
             backdrop: BackdropDriver::default(),
             window_active: crate::window::looks_active(window),
+            away: false,
             holding_theme_key_look: false,
             interceptor: None,
             _store: store,
@@ -560,8 +565,9 @@ impl SettingsWindowView {
         self.blocker_outage_noted = outage;
     }
 
-    pub fn reopen(&mut self, cx: &mut Context<Self>) {
-        if self.drop_searches(cx) {
+    pub fn reopen(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let in_use = window.is_window_active() && !std::mem::take(&mut self.away);
+        if !in_use && self.drop_searches(cx) {
             ardia_telemetry::counts::count("settings_reopens_cleared_search");
             cx.notify();
         }
@@ -579,8 +585,7 @@ impl SettingsWindowView {
         if self.shortcut_query.is_empty() {
             return false;
         }
-        self.shortcut_search
-            .update(cx, |input, cx| input.set_text("", false, cx));
+        self.shortcut_search.update(cx, |input, cx| input.clear(cx));
         self.shortcut_query.clear();
         true
     }
@@ -592,8 +597,7 @@ impl SettingsWindowView {
         if !self.query.trim().is_empty() {
             ardia_telemetry::counts::count("settings_searches_dropped");
         }
-        self.search
-            .update(cx, |input, cx| input.set_text("", false, cx));
+        self.search.update(cx, |input, cx| input.clear(cx));
         self.query.clear();
         self.selected_result = 0;
         self.previewing = false;
@@ -1011,6 +1015,7 @@ impl SettingsWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.away = false;
         match event {
             InputEvent::Changed { .. } => {
                 let started = self.query.trim().is_empty();
@@ -1506,6 +1511,7 @@ impl SettingsWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.away = false;
         match event {
             InputEvent::Changed { .. } => {
                 self.shortcut_query = input.read(cx).text().to_owned();
@@ -2535,6 +2541,9 @@ impl SettingsWindowView {
             .children(self.backdrop.fallback(window))
             .key_context("ArdiaWindow SettingsWindow")
             .track_focus(&self.focus)
+            .capture_any_mouse_down(cx.listener(|view, _: &gpui::MouseDownEvent, _, _| {
+                view.away = false;
+            }))
             .size_full()
             .relative()
             .flex()

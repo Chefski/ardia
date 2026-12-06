@@ -240,6 +240,7 @@ pub fn prepare_detail(
         view.sub.search_watch =
             Some(
                 cx.subscribe_in(&search, window, |view, input, event: &InputEvent, _, cx| {
+                    view.away = false;
                     if matches!(event, InputEvent::Changed { .. }) {
                         view.sub.query = input.read(cx).text().to_owned();
                         cx.notify();
@@ -265,7 +266,7 @@ pub(crate) fn drop_search(
         return false;
     }
     if let Some(search) = &view.sub.search {
-        search.update(cx, |input, cx| input.set_text("", false, cx));
+        search.update(cx, |input, cx| input.clear(cx));
     }
     view.sub.query.clear();
     true
