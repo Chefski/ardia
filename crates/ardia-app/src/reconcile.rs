@@ -4225,19 +4225,100 @@ mod tests {
     }
 
     #[test]
-    fn linux_page_slots_ignore_holes_its_engine_cannot_cut() {
+    fn a_reserved_shortcut_pressed_in_a_linux_page_runs_ardias_command_in_that_window() {
+        use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
+        let press = |key_code: u16, characters: &str, modifiers: Modifiers| KeyEvent {
+            kind: KeyEventKind::Down,
+            key_code,
+            characters: String::new(),
+            characters_ignoring_modifiers: characters.to_owned(),
+            modifiers,
+            is_repeat: false,
+        };
+        let ctrl = Modifiers::CONTROL;
         let h = SlotApp::new(EngineBackend::Linux);
+        let engine_window = h.app.engine_window(&h.window).expect("attached");
+        h.app.take_effects();
+        for (event, id) in [
+            (press(0x54, "t", ctrl), "newTab"),
+            (press(0x4C, "l", ctrl), "focusCommandBar"),
+            (press(0xBC, ",", ctrl), "openSettings"),
+            (press(0x57, "w", ctrl), "closeTab"),
+            (press(0x54, "T", ctrl | Modifiers::SHIFT), "reopenClosedTab"),
+            (press(0x09, "\t", ctrl), "tabSwitcher:forward"),
+        ] {
+            assert!(
+                h.app.take_linux_page_shortcut(engine_window, &event),
+                "{id} is taken from the page"
+            );
+            assert_eq!(
+                h.app.take_effects(),
+                [ShellEffect::RunCommand {
+                    window: h.window.clone(),
+                    window_number: None,
+                    command: id.to_owned(),
+                    mouse_flags: None,
+                }]
+            );
+        }
+        for event in [
+            press(0x43, "c", ctrl),
+            press(0x56, "v", ctrl),
+            press(0x54, "t", Modifiers::NONE),
+        ] {
+            assert!(!h.app.take_linux_page_shortcut(engine_window, &event));
+        }
+        let policy = crate::policy::AppPolicy::new(Arc::downgrade(&h.app), Vec::new());
+        assert!(ardia_engine::HostPolicy::pre_handle_key(
+            &policy,
+            engine_window,
+            &press(0x4C, "l", ctrl)
+        ));
+        assert_eq!(h.app.take_effects().len(), 1);
+        let mut released = press(0x54, "t", ctrl);
+        released.kind = KeyEventKind::Up;
+        assert!(!h.app.take_linux_page_shortcut(engine_window, &released));
+        assert!(h.app.take_effects().is_empty());
+
+        let windows = SlotApp::new(EngineBackend::Windows);
+        let engine_window = windows
+            .app
+            .engine_window(&windows.window)
+            .expect("attached");
+        assert!(
+            !windows
+                .app
+                .take_linux_page_shortcut(engine_window, &press(0x54, "t", ctrl)),
+            "only the Linux engine asks before a page sees its keys"
+        );
+    }
+
+    #[test]
+    fn linux_page_slots_cut_holes_for_overlays_over_the_page() {
+        let h = SlotApp::new(EngineBackend::Linux);
+        let menu = ardia_engine::PageHole::new(Rect::new(300.0, 200.0, 240.0, 320.0), 12.0);
         h.slots(Vec::new());
         assert_eq!(h.show_calls().len(), 1);
-        h.slots(vec![ardia_engine::PageHole::new(
-            Rect::new(300.0, 200.0, 240.0, 320.0),
-            12.0,
-        )]);
+        h.slots(vec![menu]);
+        let shows = h.show_calls();
         assert_eq!(
-            h.show_calls().len(),
-            1,
-            "a hole-only change places nothing on Linux"
+            shows.len(),
+            2,
+            "a menu over a Linux page is cut out of the page's X window"
         );
+        assert_eq!(
+            shows[1]["holes"],
+            json!([[300.0, 200.0, 240.0, 320.0, 12.0]])
+        );
+        assert!(h.app.bridge.lock().page_holes.contains_key(&h.window));
+        h.slots(Vec::new());
+        let shows = h.show_calls();
+        assert_eq!(
+            shows.len(),
+            3,
+            "closing the menu gives the page back its shape"
+        );
+        assert!(shows[2].get("holes").is_none());
         assert!(!h.app.bridge.lock().page_holes.contains_key(&h.window));
     }
 

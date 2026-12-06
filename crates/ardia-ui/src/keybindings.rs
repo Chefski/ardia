@@ -732,6 +732,50 @@ pub fn sync(state: &BrowserState, cx: &mut App) -> bool {
     true
 }
 
+pub fn reserved_command_for_keys_on(
+    platform: Platform,
+    state: &BrowserState,
+    keys: &[String],
+) -> Option<String> {
+    if keys.is_empty() {
+        return None;
+    }
+    let sources = default_sources(platform, &state.profile_order);
+    let map = resolve_bindings_on(&sources, &state.settings.shortcuts, &hint_layer(platform));
+    reserved_command_on(platform, &sources, &map, keys)
+}
+
+fn reserved_command_on(
+    platform: Platform,
+    sources: &[ShortcutSource],
+    map: &ShortcutMap,
+    keys: &[String],
+) -> Option<String> {
+    let owners = shifted_press_owners(platform, sources, map);
+    let reserved: Vec<&ShortcutSource> = sources
+        .iter()
+        .filter(|source| {
+            !handled_by_platform_on(platform, &source.id)
+                && is_reserved_on(platform, &source.id)
+                && !contexts_for(&source.id).is_empty()
+        })
+        .collect();
+    keys.iter().find_map(|pressed| {
+        reserved
+            .iter()
+            .find(|source| {
+                let owned_elsewhere = owners
+                    .iter()
+                    .any(|(owned, owner)| owned == pressed && *owner != source.id);
+                !owned_elsewhere
+                    && map.bindings(&source.id).iter().any(|shortcut| {
+                        keystrokes_on(platform, shortcut, map.layer()).contains(pressed)
+                    })
+            })
+            .map(|source| source.id.clone())
+    })
+}
+
 pub fn hint(state: &BrowserState, id: &str) -> Option<String> {
     with_hint_map(state, |map, platform| {
         map.primary(id).map(|shortcut| shortcut.format(platform))
@@ -857,6 +901,59 @@ mod tests {
             hint(&state, "zoomIn"),
             Some(glyph("⌘+").format(Platform::current())),
             "German + has its own key while = is Shift and 0, so Zoom In shows ⌘+"
+        );
+    }
+
+    #[test]
+    fn a_focused_linux_page_hands_ardia_its_reserved_shortcuts_only() {
+        let us = ShiftLayer::from_keys([('=', '+'), (',', '<'), ('[', '{'), (']', '}')]);
+        let sources = default_sources(Platform::Linux, &[]);
+        let map = resolve_bindings_on(&sources, std::iter::empty(), &us);
+        let command = |keys: &[&str]| {
+            let keys: Vec<String> = keys.iter().map(|keys| (*keys).to_owned()).collect();
+            reserved_command_on(Platform::Linux, &sources, &map, &keys)
+        };
+        for (keys, id) in [
+            ("ctrl-t", "newTab"),
+            ("ctrl-w", "closeTab"),
+            ("ctrl-shift-t", "reopenClosedTab"),
+            ("ctrl-l", "focusCommandBar"),
+            ("ctrl-,", "openSettings"),
+            ("ctrl-tab", SWITCHER_FORWARD),
+            ("ctrl-shift-tab", SWITCHER_BACKWARD),
+            ("ctrl-shift-c", "copyUrl"),
+        ] {
+            assert_eq!(command(&[keys]).as_deref(), Some(id), "{keys}");
+        }
+        assert_eq!(
+            command(&["ctrl-shift-t", "ctrl-t"]).as_deref(),
+            Some("reopenClosedTab")
+        );
+        for keys in [
+            "ctrl-c",
+            "ctrl-v",
+            "ctrl-a",
+            "ctrl-f",
+            "ctrl-z",
+            "alt-left",
+            "ctrl-q-nope",
+        ] {
+            assert_eq!(command(&[keys]), None, "{keys} stays with the page");
+        }
+        assert_eq!(command(&[]), None);
+        let mut overridden = BrowserState::default();
+        let shortcuts = &mut std::sync::Arc::make_mut(&mut overridden.settings).shortcuts;
+        let rebound = Shortcut::parse_glyphs("⌥⌘N").expect("keys");
+        ardia_state::shortcuts::set_override(shortcuts, "newTab", Some(&rebound));
+        let map = resolve_bindings_on(&sources, &overridden.settings.shortcuts, &us);
+        let rebound_keys = keystroke_on(Platform::Linux, &rebound).expect("keys");
+        assert_eq!(
+            reserved_command_on(Platform::Linux, &sources, &map, &[rebound_keys]).as_deref(),
+            Some("newTab")
+        );
+        assert_eq!(
+            reserved_command_on(Platform::Linux, &sources, &map, &["ctrl-t".to_owned()]),
+            None
         );
     }
 

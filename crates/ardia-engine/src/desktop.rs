@@ -3059,7 +3059,8 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                 && entry.app_places
                 && entry.slot_shown
                 && entry.slot_frame.is_some()
-                && entry.slot_holes == holes;
+                && holes.is_empty()
+                && entry.slot_holes.is_empty();
             let key = entry.key.clone();
             let generation = entry.slot_generation;
             let native = state.window(window)?.native;
@@ -3696,6 +3697,73 @@ mod tests {
                 "showing it again after a hide always asks the engine"
             );
         }
+    }
+
+    #[test]
+    fn a_page_the_app_places_with_a_hole_resends_the_hole_when_it_moves() {
+        let (engine, host, window, profile) = desktop();
+        *host.linux.lock() = true;
+        *host.v2.lock() = true;
+        host.replies
+            .lock()
+            .insert("tab.op:".into(), json!({ "handle": "4660" }));
+        let tab = open(&engine, window, profile, true);
+        let shows = || {
+            host.calls
+                .lock()
+                .iter()
+                .filter(|(verb, _, _)| verb == "tab.show")
+                .map(|(_, args, _)| args.clone())
+                .collect::<Vec<_>>()
+        };
+        let menu = PageHole::new(Rect::new(300.0, 120.0, 200.0, 160.0), 8.0);
+        engine
+            .set_tab_slot(
+                window,
+                tab,
+                Some(Rect::new(0.0, 0.0, 800.0, 600.0)),
+                &[menu],
+            )
+            .unwrap();
+        engine.native_view_handle(tab).unwrap();
+        let before = shows().len();
+        engine
+            .set_tab_slot(
+                window,
+                tab,
+                Some(Rect::new(240.0, 0.0, 560.0, 600.0)),
+                &[menu],
+            )
+            .unwrap();
+        let sent = shows();
+        assert_eq!(
+            sent.len(),
+            before + 1,
+            "the hole is cut relative to the page, so a moved page needs it again"
+        );
+        assert_eq!(sent.last().unwrap()["x"], json!(240.0));
+        assert_eq!(
+            sent.last().unwrap()["holes"],
+            json!([[300.0, 120.0, 200.0, 160.0, 8.0]])
+        );
+        engine
+            .set_tab_slot(window, tab, Some(Rect::new(240.0, 0.0, 560.0, 600.0)), &[])
+            .unwrap();
+        let cleared = shows();
+        assert_eq!(
+            cleared.len(),
+            before + 2,
+            "closing the menu clears the hole"
+        );
+        assert!(cleared.last().unwrap().get("holes").is_none());
+        engine
+            .set_tab_slot(window, tab, Some(Rect::new(250.0, 0.0, 550.0, 600.0)), &[])
+            .unwrap();
+        assert_eq!(
+            shows().len(),
+            before + 2,
+            "without holes the app moves the page itself again"
+        );
     }
 
     #[test]

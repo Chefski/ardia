@@ -88,6 +88,12 @@ impl HostPolicy for AppPolicy {
         }
     }
 
+    fn pre_handle_key(&self, window: EngineWindowId, event: &ardia_engine::KeyEvent) -> bool {
+        self.coordinator
+            .upgrade()
+            .is_some_and(|coordinator| coordinator.take_linux_page_shortcut(window, event))
+    }
+
     fn handle_key(&self, window: EngineWindowId, event: &ardia_engine::KeyEvent) -> bool {
         if !is_unmodified_escape(event) {
             return false;
@@ -200,6 +206,46 @@ pub fn popups_open_as_tabs_in(enabled: bool, front: Option<WindowKind>) -> bool 
 }
 
 impl AppCoordinator {
+    pub fn take_linux_page_shortcut(
+        &self,
+        engine_window: EngineWindowId,
+        event: &ardia_engine::KeyEvent,
+    ) -> bool {
+        if self.backend() != ardia_engine::EngineBackend::Linux || self.focused_page_full_screen() {
+            return false;
+        }
+        let keys = crate::linux_page_keys::keystrokes(event);
+        if keys.is_empty() {
+            return false;
+        }
+        let state = self.store().snapshot();
+        let Some(command) = ardia_ui::keybindings::reserved_command_for_keys_on(
+            ardia_state::shortcuts::Platform::Linux,
+            &state,
+            &keys,
+        ) else {
+            return false;
+        };
+        let Some(window) = self
+            .bridge
+            .try_lock()
+            .and_then(|bridge| bridge.windows.by_right(&engine_window).cloned())
+        else {
+            return false;
+        };
+        if state.window(window.as_str()).is_none() {
+            return false;
+        }
+        ardia_telemetry::counts::count("linux_page_shortcuts_taken");
+        self.effect(crate::coordinator::ShellEffect::RunCommand {
+            window,
+            window_number: None,
+            command,
+            mouse_flags: None,
+        });
+        true
+    }
+
     pub fn handle_unclaimed_escape(&self, engine_window: EngineWindowId) -> bool {
         let state_window = {
             let Some(bridge) = self.bridge.try_lock() else {

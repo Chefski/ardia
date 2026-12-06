@@ -90,6 +90,7 @@ pub mod link_activation;
 pub mod link_clicks;
 pub mod link_sources;
 pub mod links;
+pub mod linux_page_keys;
 pub mod little_handoff;
 pub mod live;
 pub mod load_focus;

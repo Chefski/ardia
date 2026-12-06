@@ -4424,10 +4424,12 @@ impl UiHost for AppCoordinator {
         if self.is_shutting_down() || self.store.snapshot().window(window.as_str()).is_none() {
             return;
         }
-        let holes = if self
-            .engine()
-            .is_some_and(|engine| engine.backend() == ardia_engine::EngineBackend::Windows)
-        {
+        let holes = if self.engine().is_some_and(|engine| {
+            matches!(
+                engine.backend(),
+                ardia_engine::EngineBackend::Windows | ardia_engine::EngineBackend::Linux
+            )
+        }) {
             holes
         } else {
             Vec::new()

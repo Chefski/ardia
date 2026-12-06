@@ -29,6 +29,8 @@
 #include "ardia/linux/ac_linux_hosted_frame_view.h"
 #include "ardia/linux/ac_linux_launch_config.h"
 #include "ardia/linux/ac_linux_launch_urls.h"
+#include "ardia/linux/ac_linux_page_holes.h"
+#include "ardia/linux/ac_linux_page_shortcuts.h"
 #include "ardia/linux/ac_linux_tab_sleep.h"
 #include "ardia/linux/ac_linux_x11_host.h"
 #include "ardia/linux/public/ardia_engine_api.h"
@@ -126,12 +128,17 @@
 #include "third_party/blink/public/common/input/web_keyboard_event.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "ui/aura/env.h"
+#include "ui/aura/window.h"
 #include "ui/base/base_window.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
+#include "ui/events/event.h"
+#include "ui/events/event_handler.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/views/widget/widget.h"
 #include "url/gurl.h"
 
 class BrowserFrameView;
@@ -151,6 +158,7 @@ namespace {
 
 using linux_app::AppLifecycle;
 using linux_app::AppPhase;
+using linux_app::AsksAppForPageShortcut;
 using linux_app::AttachedWindows;
 using linux_app::CheckedInt;
 using linux_app::CreateLinuxHostedFrameView;
@@ -164,6 +172,11 @@ using linux_app::IsRunningOnX11;
 using linux_app::LinuxDisplayInfo;
 using linux_app::LinuxFdWatchRegistry;
 using linux_app::ParkX11PageWindow;
+using linux_app::PageFramePx;
+using linux_app::PageHoleCut;
+using linux_app::PageShapeFor;
+using linux_app::PageShapeRect;
+using linux_app::PageShortcutPress;
 using linux_app::ParseDecimalUint64;
 using linux_app::QuestionExchange;
 using linux_app::ReparentX11WindowToRoot;
@@ -249,6 +262,51 @@ uint32_t KeyModifiersOf(int blink_modifiers) {
     result |= 1u << 21;
   }
   return result;
+}
+
+base::DictValue KeyEventDict(const input::NativeWebKeyboardEvent& event,
+                             const char* kind) {
+  std::string characters = KeyboardText(event.text);
+  std::string unmodified = KeyboardText(event.unmodified_text);
+  if (unmodified.empty()) {
+    if (event.windows_key_code == ui::VKEY_ESCAPE) {
+      unmodified = "\x1b";
+    } else {
+      unmodified = characters;
+    }
+  }
+  if (characters.empty() && event.windows_key_code == ui::VKEY_ESCAPE) {
+    characters = "\x1b";
+  }
+  base::DictValue key_event;
+  key_event.Set("kind", kind);
+  key_event.Set("keyCode", event.windows_key_code);
+  key_event.Set("characters", std::move(characters));
+  key_event.Set("charactersIgnoringModifiers", std::move(unmodified));
+  key_event.Set("modifiers", static_cast<int>(KeyModifiersOf(event.GetModifiers())));
+  key_event.Set(
+      "isRepeat",
+      (event.GetModifiers() & blink::WebInputEvent::kIsAutoRepeat) != 0);
+  return key_event;
+}
+
+std::vector<PageHoleCut> PageHoleCutsOf(const base::ListValue* holes) {
+  std::vector<PageHoleCut> cuts;
+  if (!holes) {
+    return cuts;
+  }
+  for (const base::Value& entry : *holes) {
+    const base::ListValue* hole = entry.GetIfList();
+    if (!hole || hole->size() < 4) {
+      continue;
+    }
+    auto at = [hole](size_t index) {
+      return index < hole->size() ? (*hole)[index].GetIfDouble().value_or(0.0)
+                                  : 0.0;
+    };
+    cuts.push_back({at(0), at(1), at(2), at(3), at(4)});
+  }
+  return cuts;
 }
 
 std::string HexFingerprint(base::span<const uint8_t> bytes) {
@@ -751,6 +809,11 @@ class AppTabObserver
 
 WEB_CONTENTS_USER_DATA_KEY_IMPL(AppTabObserver);
 
+class PageShortcutHandler : public ui::EventHandler {
+ public:
+  void OnKeyEvent(ui::KeyEvent* event) override;
+};
+
 class LinuxAppHost : public BrowserCollectionObserver,
                      public TabStripModelObserver {
  public:
@@ -853,6 +916,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
 
     TheLifecycle().FinishStart(true);
+    WatchPageShortcuts(true);
     if (event_sink_ && ardia::LinuxOpenUrlsPending() && ui_task_runner_) {
       ui_task_runner_->PostTask(
           FROM_HERE, base::BindOnce(&LinuxAppHost::DeliverOpenUrls,
@@ -866,6 +930,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     closing_all_browsers_subscription_ = {};
+    WatchPageShortcuts(false);
     terminate_check_timer_.Stop();
     pending_terminate_attempt_.reset();
     quit_committed_ = true;
@@ -888,6 +953,23 @@ class LinuxAppHost : public BrowserCollectionObserver,
     keep_alive_.reset();
     g_ardia_linux_defer_quit = nullptr;
     g_ardia_linux_before_shutdown = nullptr;
+  }
+
+  void WatchPageShortcuts(bool watch) {
+    if (watch == page_shortcuts_watched_) {
+      return;
+    }
+    aura::Env* env = aura::Env::GetInstance();
+    if (!env) {
+      return;
+    }
+    if (watch) {
+      env->AddPreTargetHandler(&page_shortcuts_,
+                               ui::EventTarget::Priority::kSystem);
+    } else {
+      env->RemovePreTargetHandler(&page_shortcuts_);
+    }
+    page_shortcuts_watched_ = watch;
   }
 
   void StopWatchingBrowsers() {
@@ -1213,32 +1295,18 @@ class LinuxAppHost : public BrowserCollectionObserver,
     if (hosted == hosted_.end()) {
       return false;
     }
-    std::string characters = KeyboardText(event.text);
-    std::string unmodified = KeyboardText(event.unmodified_text);
-    if (unmodified.empty()) {
-      if (event.windows_key_code == ui::VKEY_ESCAPE) {
-        unmodified = "\x1b";
-      } else {
-        unmodified = characters;
-      }
-    }
-    if (characters.empty() && event.windows_key_code == ui::VKEY_ESCAPE) {
-      characters = "\x1b";
-    }
-    base::DictValue key_event;
-    key_event.Set("kind", kind);
-    key_event.Set("keyCode", event.windows_key_code);
-    key_event.Set("characters", std::move(characters));
-    key_event.Set("charactersIgnoringModifiers", std::move(unmodified));
-    key_event.Set("modifiers", static_cast<int>(KeyModifiersOf(event.GetModifiers())));
-    key_event.Set(
-        "isRepeat",
-        (event.GetModifiers() & blink::WebInputEvent::kIsAutoRepeat) != 0);
+    return AskKeyQuestion("handleKey", hosted->second.parent, contents,
+                          KeyEventDict(event, kind));
+  }
 
+  bool AskKeyQuestion(const char* name,
+                      uint64_t parent,
+                      content::WebContents* contents,
+                      base::DictValue key_event) {
     base::DictValue question;
-    question.Set("question", "handleKey");
-    if (hosted->second.parent != 0) {
-      question.Set("window", FormatDecimalUint64(hosted->second.parent));
+    question.Set("question", name);
+    if (parent != 0) {
+      question.Set("window", FormatDecimalUint64(parent));
     }
     if (AppTabObserver* observer = AppTabObserver::FromWebContents(contents);
         observer && !observer->key().empty()) {
@@ -1252,6 +1320,51 @@ class LinuxAppHost : public BrowserCollectionObserver,
     const std::optional<base::Value> answer =
         base::JSONReader::Read(*answer_json, base::JSON_PARSE_RFC);
     return answer && answer->is_bool() && answer->GetBool();
+  }
+
+  void OfferPageShortcut(ui::KeyEvent* event) {
+    if (event->type() != ui::EventType::kKeyPressed || hosted_.empty() ||
+        !TheLifecycle().OnUiThread() || !TheLifecycle().CanDeliverCallback()) {
+      return;
+    }
+    auto* target = static_cast<aura::Window*>(event->target());
+    if (!target) {
+      return;
+    }
+    for (auto& [browser, hosted] : hosted_) {
+      if (hosted.parent == 0 || hosted.shown.empty()) {
+        continue;
+      }
+      ui::BaseWindow* window = browser->GetWindow();
+      gfx::NativeWindow native = window ? window->GetNativeWindow() : nullptr;
+      if (!native || !native->Contains(target)) {
+        continue;
+      }
+      content::WebContents* contents = FindTab(hosted.shown);
+      if (!contents) {
+        return;
+      }
+      content::WebContents* devtools =
+          DevToolsWindow::GetInTabWebContents(contents, nullptr);
+      const PageShortcutPress press{
+          .key_code = static_cast<int>(event->key_code()),
+          .control = event->IsControlDown(),
+          .alt = event->IsAltDown(),
+          .meta = event->IsCommandDown(),
+          .shift = event->IsShiftDown(),
+          .in_devtools = devtools && devtools->GetNativeView() &&
+                         devtools->GetNativeView()->Contains(target),
+      };
+      if (!AsksAppForPageShortcut(press)) {
+        return;
+      }
+      if (AskKeyQuestion("preHandleKey", hosted.parent, contents,
+                         KeyEventDict(input::NativeWebKeyboardEvent(*event),
+                                      "down"))) {
+        event->StopPropagation();
+      }
+      return;
+    }
   }
 
   bool TakesOpenUrls() const {
@@ -1296,6 +1409,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     std::string shown;
     FrameRect place;
     bool app_owned_placement = false;
+    bool shaped = false;
   };
 
   struct Offer {
@@ -1712,6 +1826,43 @@ class LinuxAppHost : public BrowserCollectionObserver,
     return true;
   }
 
+  void ApplyPageHoles(Browser* browser,
+                      HostedBrowser& hosted,
+                      const base::DictValue& args) {
+    std::optional<std::vector<PageShapeRect>> shape;
+    const std::optional<double> width = args.FindDouble("width");
+    const std::optional<double> height = args.FindDouble("height");
+    if (StringArg(args, "unit") == "px" && width && height) {
+      shape = PageShapeFor(
+          PageFramePx{args.FindDouble("x").value_or(0.0),
+                      args.FindDouble("y").value_or(0.0), *width, *height},
+          PageHoleCutsOf(args.FindList("holes")),
+          DeviceScaleForBrowser(browser));
+    }
+    if (!shape && !hosted.shaped) {
+      return;
+    }
+    ui::BaseWindow* window = browser->GetWindow();
+    views::Widget* widget =
+        window ? views::Widget::GetWidgetForNativeWindow(window->GetNativeWindow())
+               : nullptr;
+    if (!widget) {
+      return;
+    }
+    if (!shape) {
+      widget->SetShape(nullptr);
+      hosted.shaped = false;
+      return;
+    }
+    auto rects = std::make_unique<views::Widget::ShapeRects>();
+    rects->reserve(shape->size());
+    for (const PageShapeRect& rect : *shape) {
+      rects->emplace_back(rect.x, rect.y, rect.width, rect.height);
+    }
+    widget->SetShape(std::move(rects));
+    hosted.shaped = true;
+  }
+
   void HidePage(Browser* browser, HostedBrowser& hosted, bool reparent_to_root) {
     if (hosted.parent != 0) {
       auto wanted = keyboard_wanted_.find(hosted.parent);
@@ -1935,6 +2086,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
         window && !window->IsVisible()) {
       window->ShowInactive();
     }
+    ApplyPageHoles(browser, hosted, args);
     hosted.shown = key;
     performance_manager::PageLiveStateDecorator::SetIsActiveTab(contents, true);
     NoteTabInShownSlot(contents);
@@ -2852,6 +3004,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
   std::map<std::string, raw_ptr<content::WebContents>> tabs_;
   std::map<int, Offer> offers_;
   std::map<uint64_t, std::string> keyboard_wanted_;
+  PageShortcutHandler page_shortcuts_;
+  bool page_shortcuts_watched_ = false;
   base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
       browser_observation_{this};
   base::WeakPtrFactory<LinuxAppHost> weak_factory_{this};
@@ -2860,6 +3014,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
 LinuxAppHost& TheHost() {
   static base::NoDestructor<LinuxAppHost> host;
   return *host;
+}
+
+void PageShortcutHandler::OnKeyEvent(ui::KeyEvent* event) {
+  TheHost().OfferPageShortcut(event);
 }
 
 AppTabObserver::AppTabObserver(content::WebContents* contents)
