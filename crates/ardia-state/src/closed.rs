@@ -482,6 +482,44 @@ pub struct ClosedLists {
 }
 
 impl ClosedLists {
+    pub fn snapshots(&self) -> impl Iterator<Item = &TabSnapshot> {
+        self.tabs
+            .iter()
+            .chain(&self.cleaned_tabs)
+            .chain(self.private_cleaned.values().flatten())
+            .map(|c| &c.tab)
+            .chain(
+                self.windows
+                    .iter()
+                    .flat_map(|w| w.tabs.iter().map(|t| &t.snapshot)),
+            )
+            .chain(
+                self.groups
+                    .iter()
+                    .chain(&self.deleted_groups)
+                    .flat_map(|g| &g.tabs),
+            )
+    }
+
+    pub fn snapshots_mut(&mut self) -> impl Iterator<Item = &mut TabSnapshot> {
+        self.tabs
+            .iter_mut()
+            .chain(&mut self.cleaned_tabs)
+            .chain(self.private_cleaned.values_mut().flatten())
+            .map(|c| &mut c.tab)
+            .chain(
+                self.windows
+                    .iter_mut()
+                    .flat_map(|w| w.tabs.iter_mut().map(|t| &mut t.snapshot)),
+            )
+            .chain(
+                self.groups
+                    .iter_mut()
+                    .chain(&mut self.deleted_groups)
+                    .flat_map(|g| &mut g.tabs),
+            )
+    }
+
     pub fn push_tabs(&mut self, entries: impl IntoIterator<Item = ClosedTab>) {
         self.tabs.extend(entries);
         let over = self.tabs.len().saturating_sub(MAX_CLOSED_TABS);

@@ -3,6 +3,11 @@
 #include "chrome/browser/ardia/ac_engine.h"
 
 #include <cmath>
+#include <map>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "base/callback_list.h"
 #include "base/functional/bind.h"
@@ -58,6 +63,53 @@ class ZoomState : public ProfileState {
   base::CallbackListSubscription subscription_;
 };
 
+bool ValidZoomLevel(double level) {
+  if (!std::isfinite(level)) {
+    return false;
+  }
+  const double factor = blink::ZoomLevelToZoomFactor(level);
+  return factor >= blink::kMinimumBrowserZoomFactor - 1e-6 &&
+         factor <= blink::kMaximumBrowserZoomFactor + 1e-6;
+}
+
+std::optional<double> ZoomLevelArg(const base::Value* raw) {
+  if (!raw) {
+    return std::nullopt;
+  }
+  std::optional<double> level = raw->GetIfDouble();
+  return level && ValidZoomLevel(*level) ? level : std::nullopt;
+}
+
+std::map<std::string, double> HostZoomLevels(content::HostZoomMap* map) {
+  std::map<std::string, double> levels;
+  for (const auto& entry : map->GetAllZoomLevels()) {
+    if (entry.mode == content::HostZoomMap::ZOOM_CHANGED_FOR_HOST) {
+      levels[entry.host] = entry.zoom_level;
+    }
+  }
+  return levels;
+}
+
+void ForgetHostLevelsAt(content::HostZoomMap* map, double level) {
+  const double current = map->GetDefaultZoomLevel();
+  for (const auto& [host, kept] : HostZoomLevels(map)) {
+    if (blink::ZoomValuesEqual(kept, level)) {
+      map->SetZoomLevelForHost(host, current);
+    }
+  }
+}
+
+void RestoreHostLevels(content::HostZoomMap* map,
+                       const std::map<std::string, double>& saved) {
+  const std::map<std::string, double> now = HostZoomLevels(map);
+  for (const auto& [host, level] : saved) {
+    auto found = now.find(host);
+    if (found == now.end() || !blink::ZoomValuesEqual(found->second, level)) {
+      map->SetZoomLevelForHost(host, level);
+    }
+  }
+}
+
 }
 }
 
@@ -86,27 +138,46 @@ AC_PROFILE_CALL(ac_zoom_set, ardia::OffTheRecord::kAllow) {
   }
   ardia::StateFor<ardia::ZoomState>(profile);
   const std::string host = call.String("host");
-  const double level = call.Double("level");
-  if (host.empty() || !std::isfinite(level)) {
-    return call.TakeReply().Error("host and level required");
+  if (host.empty()) {
+    return call.TakeReply().Error("host required");
   }
   content::HostZoomMap* map = ardia::ZoomMap(profile);
-  map->SetZoomLevelForHost(
-      host, blink::ZoomValuesEqual(level, 0) ? map->GetDefaultZoomLevel()
-                                             : level);
+  if (call.args().FindBool("reset").value_or(false)) {
+    map->SetZoomLevelForHost(host, map->GetDefaultZoomLevel());
+    return call.TakeReply().Ok();
+  }
+  std::optional<double> level = ardia::ZoomLevelArg(call.args().Find("level"));
+  if (!level) {
+    return call.TakeReply().Error("level must be a zoom level Chromium allows");
+  }
+  map->SetZoomLevelForHost(host, *level);
   call.TakeReply().Ok();
 }
 
 AC_PROFILE_CALL(ac_zoom_default) {
-  ChromeZoomLevelPrefs* prefs = call.profile()->GetZoomLevelPrefs();
+  Profile* profile = call.profile();
+  ChromeZoomLevelPrefs* prefs = profile->GetZoomLevelPrefs();
   if (!prefs) {
     return call.TakeReply().Error("no zoom prefs");
   }
-  if (std::optional<double> level = call.args().FindDouble("level")) {
-    if (!std::isfinite(*level)) {
-      return call.TakeReply().Error("level must be finite");
+  const base::Value* raw = call.args().Find("level");
+  if (raw) {
+    std::optional<double> level = ardia::ZoomLevelArg(raw);
+    if (!level) {
+      return call.TakeReply().Error(
+          "level must be a zoom level Chromium allows");
     }
+    std::vector<std::pair<content::HostZoomMap*, std::map<std::string, double>>>
+        private_levels;
+    for (Profile* off_the_record : profile->GetAllOffTheRecordProfiles()) {
+      content::HostZoomMap* map = ardia::ZoomMap(off_the_record);
+      private_levels.emplace_back(map, ardia::HostZoomLevels(map));
+    }
+    ardia::ForgetHostLevelsAt(ardia::ZoomMap(profile), *level);
     prefs->SetDefaultZoomLevelPref(*level);
+    for (const auto& [map, saved] : private_levels) {
+      ardia::RestoreHostLevels(map, saved);
+    }
   }
   call.TakeReply().Send(
       base::DictValue().Set("level", prefs->GetDefaultZoomLevelPref()));

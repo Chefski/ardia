@@ -830,6 +830,7 @@ impl Tx<'_> {
         let at_source = same_page(&src.url, &url);
         let id = self.ids.tab();
         let mut t = Tab::new(id.clone(), window.clone(), profile.clone(), url, self.now);
+        t.zoom = self.s.settings.page_zoom();
         t.title = if at_source {
             src.title.clone()
         } else {

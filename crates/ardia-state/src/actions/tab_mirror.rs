@@ -170,6 +170,7 @@ impl Tx<'_> {
             src.url.clone(),
             self.now,
         );
+        t.zoom = self.s.settings.page_zoom();
         t.title = src.title.clone();
         t.favicon = src.favicon.clone();
         t.custom_title = src.custom_title.clone();

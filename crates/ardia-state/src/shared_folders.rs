@@ -1942,8 +1942,10 @@ fn sleeping_tab(
     url: &str,
     title: &str,
     now: Millis,
+    zoom: f64,
 ) -> Tab {
     let mut tab = Tab::new(id, window.clone(), profile.clone(), url, now);
+    tab.zoom = zoom;
     tab.title = title.to_owned();
     tab.custom_title = Some(title.to_owned());
     tab.page = TabPage::ASLEEP;
@@ -2040,7 +2042,15 @@ pub fn with_folder(
                         continue;
                     }
                     let id = TabId::from(ids.next("t"));
-                    let mut tab = sleeping_tab(id.clone(), window, profile, &l.url, &l.name, now);
+                    let mut tab = sleeping_tab(
+                        id.clone(),
+                        window,
+                        profile,
+                        &l.url,
+                        &l.name,
+                        now,
+                        s.settings.page_zoom(),
+                    );
                     tab.pinned_url = Some(l.url.clone());
                     tabs.insert(id.clone(), Arc::new(tab));
                     created.push(id.clone());
@@ -2160,6 +2170,7 @@ pub fn with_folder(
                 EMPTY_FOLDER_URL,
                 EMPTY_FOLDER_TITLE,
                 now,
+                s.settings.page_zoom(),
             )),
         );
         members.push(id);

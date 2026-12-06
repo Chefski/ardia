@@ -2670,10 +2670,9 @@ fn run_parameterised(
     } else if let Some(host) = rest.strip_prefix("zoomReset:") {
         fire(
             view,
-            SettingsCall::SetZoom {
+            SettingsCall::ResetZoom {
                 profile,
                 host: host.to_owned(),
-                level: 1.0,
             },
             cx,
         );

@@ -33,6 +33,12 @@ pub fn profiles_behind(
     behind
 }
 
+pub fn forget_failed(applied: &mut HashMap<ProfileKey, u64>, key: ProfileKey, factor: f64) {
+    if applied.get(&key) == Some(&factor.to_bits()) {
+        applied.remove(&key);
+    }
+}
+
 impl AppCoordinator {
     pub(crate) fn apply_default_page_zoom(&self, factor: f64) {
         crate::webkit::page::set_default_zoom(factor);
@@ -54,9 +60,13 @@ impl AppCoordinator {
             let reply = Services::new(engine.as_ref(), &dir)
                 .sites()
                 .set_default_zoom(zoom_level(factor));
+            let me = self.weak();
             self.spawn(async move {
                 if let Err(problem) = reply.await {
                     log::debug!("the engine didn't take the default page zoom: {problem}");
+                    if let Some(me) = me.upgrade() {
+                        forget_failed(&mut me.bridge.lock().default_page_zoom, key, factor);
+                    }
                 }
             });
         }
@@ -96,5 +106,25 @@ mod tests {
         applied.insert(key, 1.25f64.to_bits());
         assert!(profiles_behind(&profiles, &applied, 1.25).is_empty());
         assert_eq!(profiles_behind(&profiles, &applied, 1.5).len(), 1);
+    }
+
+    #[test]
+    fn a_failed_write_is_retried_unless_a_newer_default_was_sent() {
+        let key = (engine_profile(1), 1);
+        let mut applied = HashMap::from([(key, 1.25f64.to_bits())]);
+        forget_failed(&mut applied, key, 1.5);
+        assert_eq!(applied.get(&key), Some(&1.25f64.to_bits()));
+        forget_failed(&mut applied, key, 1.25);
+        assert!(applied.is_empty());
+        let mut profiles = ProfileMap::default();
+        profiles.insert(ProfileId::new("p-1"), engine_profile(1));
+        let key = (
+            engine_profile(1),
+            profiles.epoch(engine_profile(1)).unwrap(),
+        );
+        let mut applied = HashMap::from([(key, 1.25f64.to_bits())]);
+        assert!(profiles_behind(&profiles, &applied, 1.25).is_empty());
+        forget_failed(&mut applied, key, 1.25);
+        assert_eq!(profiles_behind(&profiles, &applied, 1.25).len(), 1);
     }
 }

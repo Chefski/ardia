@@ -646,6 +646,11 @@ impl<E: BrowserEngine + ?Sized> Sites<'_, E> {
             .call("ac_zoom_set", json!({ "host": host, "level": level }))
     }
 
+    pub fn reset_zoom(&self, host: &str) -> Reply<Value> {
+        self.0
+            .call("ac_zoom_set", json!({ "host": host, "reset": true }))
+    }
+
     pub fn set_default_zoom(&self, level: f64) -> Reply<Value> {
         self.0.call("ac_zoom_default", json!({ "level": level }))
     }

@@ -40,6 +40,20 @@ pub fn set_default_zoom(zoom: f64) -> bool {
     changed
 }
 
+pub fn opening_zoom(stored: Option<f64>, carried: f64, default: f64) -> (f64, bool) {
+    if let Some(stored) = stored {
+        return (stored, false);
+    }
+    if carried.is_finite() && carried > 0.0 && (carried - default).abs() >= 0.001 {
+        return (carried, true);
+    }
+    (default, false)
+}
+
+pub fn without_default_zooms<K>(zooms: &mut std::collections::HashMap<K, f64>, default: f64) {
+    zooms.retain(|_, kept| (*kept - default).abs() >= 0.001);
+}
+
 #[derive(Clone)]
 pub struct PageSpec {
     pub tab: TabId,
@@ -1099,6 +1113,7 @@ mod mac {
                 let zoom = stored_zoom(&profile, &host);
                 if (unsafe { web.pageZoom() } - zoom).abs() > 0.001 {
                     unsafe { web.setPageZoom(zoom) };
+                    self.emit(WebKitEvent::Zoom(zoom));
                 }
             }
             self.ivars().find.borrow_mut().active = 0;
@@ -1582,13 +1597,16 @@ mod mac {
         }
     }
 
-    fn stored_zoom(profile: &str, host: &str) -> f64 {
+    fn stored_override(profile: &str, host: &str) -> Option<f64> {
         ZOOMS.with(|z| {
             z.borrow()
                 .get(&(profile.to_owned(), host.to_owned()))
                 .copied()
-                .unwrap_or_else(super::default_zoom)
         })
+    }
+
+    fn stored_zoom(profile: &str, host: &str) -> f64 {
+        stored_override(profile, host).unwrap_or_else(super::default_zoom)
     }
 
     fn store_zoom(profile: &str, host: &str, zoom: f64) {
@@ -2303,9 +2321,17 @@ mod mac {
         prepare(&web, &delegate, spec.inspectable && !spec.private);
         apply_mute(&web, spec.muted);
         let host = host_of(&spec.url);
-        if spec.zoom.is_finite() && spec.zoom > 0.0 {
-            store_zoom(&spec.profile, &host, spec.zoom);
-            unsafe { web.setPageZoom(spec.zoom) };
+        let (zoom, carried) = super::opening_zoom(
+            stored_override(&spec.profile, &host),
+            spec.zoom,
+            super::default_zoom(),
+        );
+        if carried {
+            store_zoom(&spec.profile, &host, zoom);
+        }
+        unsafe { web.setPageZoom(zoom) };
+        if (zoom - spec.zoom).abs() > 0.001 {
+            delegate.emit(WebKitEvent::Zoom(zoom));
         }
         let restored = restore_history(&web, &delegate, &spec);
         let handle = handle_of(&web);
@@ -3327,10 +3353,7 @@ mod mac {
     }
 
     pub(super) fn follow_default_zoom(zoom: f64) {
-        ZOOMS.with(|z| {
-            z.borrow_mut()
-                .retain(|_, kept| (*kept - zoom).abs() >= 0.001)
-        });
+        ZOOMS.with(|z| super::without_default_zooms(&mut z.borrow_mut(), zoom));
         PAGES.with(|pages| {
             for page in pages.borrow().values() {
                 let host = host_of(&current_url(&page.web));
@@ -3677,6 +3700,25 @@ pub fn profile_of(_: &TabId) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_opening_page_keeps_its_hosts_zoom_and_never_saves_an_untouched_one() {
+        assert_eq!(super::opening_zoom(Some(1.5), 1.0, 1.25), (1.5, false));
+        assert_eq!(super::opening_zoom(Some(1.5), 1.25, 1.25), (1.5, false));
+        assert_eq!(super::opening_zoom(None, 1.25, 1.25), (1.25, false));
+        assert_eq!(super::opening_zoom(None, 1.5, 1.25), (1.5, true));
+        assert_eq!(super::opening_zoom(None, f64::NAN, 1.25), (1.25, false));
+        assert_eq!(super::opening_zoom(None, 0.0, 1.25), (1.25, false));
+    }
+
+    #[test]
+    fn a_new_default_drops_only_the_site_zooms_that_match_it() {
+        let mut zooms = std::collections::HashMap::from([("a", 1.25), ("b", 1.5), ("c", 1.2504)]);
+        super::without_default_zooms(&mut zooms, 1.25);
+        let mut kept: Vec<_> = zooms.into_iter().collect();
+        kept.sort_by(|x, y| x.0.cmp(y.0));
+        assert_eq!(kept, [("b", 1.5)]);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn native_classes_match_their_protocols() {

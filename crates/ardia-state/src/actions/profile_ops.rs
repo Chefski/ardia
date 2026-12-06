@@ -388,6 +388,14 @@ impl Tx<'_> {
         for tab in following {
             let _ = self.edit_tab(&tab, Topics::TABS, false, |t| t.zoom = now);
         }
+        let follows = |zoom: f64| (zoom - was).abs() < 1e-3;
+        if self.s.closed.snapshots().any(|t| follows(t.zoom)) {
+            for snapshot in self.closed_mut().snapshots_mut() {
+                if follows(snapshot.zoom) {
+                    snapshot.zoom = now;
+                }
+            }
+        }
     }
 
     fn drop_window_overrides(&mut self, auto_hide: bool, tab_layout: bool) {

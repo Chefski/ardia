@@ -2122,10 +2122,26 @@ fn tabs_at_the_default_page_zoom_follow_it_and_zoomed_sites_keep_theirs() {
     let win = w.open();
     let plain = w.open_tab(&win, "plain.com");
     let zoomed = w.open_tab(&win, "zoomed.com");
+    let closed_plain = w.open_tab(&win, "closed-plain.com");
+    let closed_zoomed = w.open_tab(&win, "closed-zoomed.com");
     w.act(Action::SetZoom {
         tab: zoomed.clone(),
         zoom: 1.5,
     });
+    w.act(Action::SetZoom {
+        tab: closed_zoomed.clone(),
+        zoom: 1.5,
+    });
+    w.act(Action::CloseTabs {
+        tabs: vec![closed_plain, closed_zoomed],
+        last_closes_window: false,
+    });
+    let closed_zooms = |w: &World| {
+        let mut zooms: Vec<f64> = w.state.closed.snapshots().map(|t| t.zoom).collect();
+        zooms.sort_by(f64::total_cmp);
+        zooms
+    };
+    assert_eq!(closed_zooms(&w), [1.0, 1.5]);
     let zoom_of = |w: &World, tab: &TabId| w.state.tab(tab.as_str()).unwrap().zoom;
     let set_default = |w: &mut World, zoom: f64| {
         w.act(Action::UpdateSettings {
@@ -2137,6 +2153,17 @@ fn tabs_at_the_default_page_zoom_follow_it_and_zoomed_sites_keep_theirs() {
     assert!(changed.changes.persists_session());
     assert_eq!(zoom_of(&w, &plain), 1.25);
     assert_eq!(zoom_of(&w, &zoomed), 1.5);
+    assert_eq!(
+        closed_zooms(&w),
+        [1.25, 1.5],
+        "closed tabs reopen at the new default"
+    );
+    let fresh = w.open_tab(&win, "fresh.com");
+    assert_eq!(
+        zoom_of(&w, &fresh),
+        1.25,
+        "a new tab starts at the default, not 100%"
+    );
     set_default(&mut w, 0.67);
     assert_eq!(zoom_of(&w, &plain), 2.0 / 3.0);
     assert_eq!(zoom_of(&w, &zoomed), 1.5);

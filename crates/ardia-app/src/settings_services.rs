@@ -755,9 +755,9 @@ impl AppCoordinator {
                         .and_then(|r| r.map_err(shown_error)),
                     None => Err("the profile isn't open".to_owned()),
                 },
-                SettingsCall::SetZoom { host, level, .. } => services
+                SettingsCall::ResetZoom { host, .. } => services
                     .sites()
-                    .set_zoom(&host, level)
+                    .reset_zoom(&host)
                     .await
                     .map_err(shown_error),
                 SettingsCall::SetExtensionEnabled { id, enabled, .. } => services

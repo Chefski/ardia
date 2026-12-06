@@ -2656,6 +2656,9 @@ impl AppCoordinator {
                     .as_ref()
                     .is_some_and(|info| !info.closed && !info.discarded);
             let applied = bridge.applied.entry(tab.clone()).or_default();
+            if fresh {
+                applied.zoom = state.settings.page_zoom();
+            }
             if woke {
                 applied.asleep = false;
             }

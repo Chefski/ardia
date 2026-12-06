@@ -102,10 +102,9 @@ pub enum SettingsCall {
         profile: ProfileId,
         origin: String,
     },
-    SetZoom {
+    ResetZoom {
         profile: ProfileId,
         host: String,
-        level: f64,
     },
     SetExtensionEnabled {
         profile: ProfileId,
@@ -162,7 +161,7 @@ impl SettingsCall {
             | SettingsCall::SetSiteSetting { profile, .. }
             | SettingsCall::ResetSite { profile, .. }
             | SettingsCall::ClearSiteData { profile, .. }
-            | SettingsCall::SetZoom { profile, .. }
+            | SettingsCall::ResetZoom { profile, .. }
             | SettingsCall::SetExtensionEnabled { profile, .. }
             | SettingsCall::ConfigureExtension { profile, .. }
             | SettingsCall::ReloadExtension { profile, .. }
@@ -208,7 +207,7 @@ impl SettingsCall {
                     SettingsQuery::SiteOrigins(p),
                 ]
             }
-            SettingsCall::SetZoom { .. } => vec![SettingsQuery::Zooms(p)],
+            SettingsCall::ResetZoom { .. } => vec![SettingsQuery::Zooms(p)],
             SettingsCall::SetExtensionEnabled { .. }
             | SettingsCall::ConfigureExtension { .. }
             | SettingsCall::ReloadExtension { .. }

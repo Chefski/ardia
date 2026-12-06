@@ -977,6 +977,16 @@
    ]
   },
   {
+   "id": "engine-service:ac_zoom_default",
+   "source": "socket",
+   "guard": "defaultPageZoom reaches the engine only as one of the eleven zoom stops: valid_default_page_zoom takes exactly 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75 or 2 from settings.set, the config file and Settings alike. In the engine, ac_zoom_default refuses a level that isn't a number or falls outside Chromium's 25% to 500% (ZoomLevelArg), and keeps private profiles' site zooms; ac_zoom_set reads reset only as a boolean and puts an explicit level through the same check",
+   "checks": [
+    "crates/ardia-state/src/settings.rs#valid_default_page_zoom",
+    "engine/chromium/src/chrome/browser/ardia/ac_zoom.cc#ZoomLevelArg"
+   ],
+   "detected": false
+  },
+  {
    "id": "socket-family:core",
    "source": "socket",
    "guard": "Native listener checks the peer UID and a 0600 socket; params checked against the method's JSON schema (socketSchema.schemaProblem); URLs through openableUrl; settings through socketSettingRules (D3: any same-user process is the owner)",

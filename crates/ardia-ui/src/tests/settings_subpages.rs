@@ -938,3 +938,25 @@ fn extension_links_open_in_settings_profile_and_create_window_when_missing(
             .starts_with("https://chromewebstore.google.com")
     );
 }
+
+#[gpui::test]
+fn a_site_zoom_reset_asks_for_the_default_instead_of_sending_a_level(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    let profile = profile(&host);
+    host.set_settings_value(
+        SettingsQuery::SiteOrigins(profile.clone()),
+        json!({"origins": ["https://maps.example"]}),
+    );
+    host.set_settings_value(
+        SettingsQuery::Zooms(profile.clone()),
+        json!({"levels": {"maps.example": 2.0}}),
+    );
+    click(cx, handle.into(), "settings-pane:Profiles");
+    click(cx, handle.into(), "setting:profiles.siteSettings");
+    click(cx, handle.into(), "site:https://maps.example");
+    send(cx, handle, "settings:sub:zoomReset:maps.example");
+    assert!(host.settings_calls().contains(&SettingsCall::ResetZoom {
+        profile,
+        host: "maps.example".into(),
+    }));
+}

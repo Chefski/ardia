@@ -39,6 +39,7 @@ impl Tx<'_> {
             .clone()
             .filter(|_| w.kind != WindowKind::LittleArdia);
         let mut tab = Tab::new(id.clone(), window.clone(), profile.clone(), "", self.now);
+        tab.zoom = self.s.settings.page_zoom();
         match spec.snapshot {
             Some(snapshot) => {
                 tab.apply_snapshot(*snapshot, self.now);

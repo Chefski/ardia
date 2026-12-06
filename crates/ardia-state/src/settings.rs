@@ -196,7 +196,7 @@ fn page_zoom_stop(v: f64) -> Option<f64> {
     }
     DEFAULT_PAGE_ZOOM_STOPS
         .iter()
-        .find(|(percent, _)| (v * 100.0 - f64::from(*percent)).abs() < 1e-6)
+        .find(|(percent, _)| (f64::from(*percent) / 100.0).to_bits() == v.to_bits())
         .map(|(_, factor)| *factor)
 }
 
@@ -895,7 +895,16 @@ mod tests {
         for ok in [0.5, 0.67, 0.9, 1.0, 1.25, 1.75, 2.0] {
             assert!(valid_default_page_zoom(&ok), "{ok}");
         }
-        for bad in [0.25, 2.0 / 3.0, 1.2, 2.5, 0.0, f64::NAN] {
+        for bad in [
+            0.25,
+            2.0 / 3.0,
+            0.670_000_000_1,
+            1.250_000_001,
+            1.2,
+            2.5,
+            0.0,
+            f64::NAN,
+        ] {
             assert!(!valid_default_page_zoom(&bad), "{bad}");
         }
         let mut settings = Settings::default();

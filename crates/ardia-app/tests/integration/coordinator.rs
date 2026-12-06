@@ -755,6 +755,39 @@ fn the_dock_menus_new_window_opens_in_the_profile_it_names() {
 }
 
 #[test]
+fn a_new_default_page_zoom_reaches_the_engine_and_new_tabs_push_no_stale_zoom() {
+    let h = Harness::with_engine(|engine| {
+        engine.set_service_handler("ac_zoom_default", |_, args| {
+            Ok(json!({ "level": args["level"] }))
+        });
+    });
+    let window = h.window();
+    h.app.dispatch(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("defaultPageZoom", 1.25),
+        from_sync: false,
+    });
+    h.pump();
+    let tab = h.open(&window, "https://zoom.example");
+    let engine_tab = h.live(&tab);
+    h.pump();
+    let calls = h.calls();
+    let wanted = ardia_app::page_zoom::zoom_level(1.25);
+    assert!(calls.iter().any(|call| matches!(
+        call,
+        MockCall::Service { name, args, .. }
+            if name == "ac_zoom_default"
+                && args["level"].as_f64().is_some_and(|level| (level - wanted).abs() < 1e-9)
+    )));
+    assert_eq!(h.state().tab(tab.as_str()).unwrap().zoom, 1.25);
+    assert!(
+        !calls.iter().any(
+            |call| matches!(call, MockCall::Tab(t, TabCommand::SetZoom { .. }) if *t == engine_tab)
+        ),
+        "a page that opens at the default isn't given a site zoom"
+    );
+}
+
+#[test]
 fn menu_commands_reach_the_state_the_engine_and_the_shell() {
     let h = Harness::new();
     let window = h.window();
