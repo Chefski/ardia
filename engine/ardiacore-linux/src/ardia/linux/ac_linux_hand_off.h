@@ -24,6 +24,7 @@ inline constexpr std::string_view kSingletonSocketName = "SingletonSocket";
 inline constexpr std::string_view kProfileOwnerName = "ardia-profile-owner";
 inline constexpr std::string_view kChromiumBrowserName = "chrome";
 inline constexpr std::string_view kBrowserName = "ardia";
+inline constexpr std::string_view kLaunchOnlyRefusal = "This connection can only open links.";
 inline constexpr size_t kLineLimit = 1024 * 1024;
 inline constexpr size_t kJsonDepth = 32;
 inline constexpr int64_t kWaitMilliseconds = 15000;

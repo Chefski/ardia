@@ -198,6 +198,16 @@ std::string Opens(const std::string& line, size_t index) {
   return batch > 0 ? OpenedCount(index, batch) : Opened(index);
 }
 
+std::string LaunchOnlyRefusal(size_t id) {
+  return "{\"id\":" + std::to_string(id) + ",\"error\":{\"code\":\"refused\",\"message\":\"" +
+         std::string(hand_off::kLaunchOnlyRefusal) + "\"}}\n";
+}
+
+std::string BeforeBatchesToALaunch(const std::string& line, size_t index) {
+  if (Asks(line, "open_urls") || Asks(line, "open_window")) return LaunchOnlyRefusal(index);
+  return Opened(index);
+}
+
 std::string BeforeBatches(const std::string& line, size_t index) {
   if (Asks(line, "open_urls")) return Unknown(index, "open_urls");
   if (Asks(line, "open_window")) return Unknown(index, "open_window");
@@ -500,6 +510,17 @@ void Batch(const std::string& directory) {
                                directory + "/older, so it opened the 3 links.");
   assert((older.server.lines == Strings{hand_off::OpenUrlsRequest(1, urls), hand_off::OpenUrlRequest(2, urls[0]),
                                         hand_off::OpenUrlRequest(3, urls[1]), hand_off::OpenUrlRequest(4, urls[2])}));
+  Running launch_only(directory + "/launch-only", Mine());
+  launch_only.server.answer = BeforeBatchesToALaunch;
+  assert(launch_only.HandOff(urls).out == "Ardia hand-off: Another Ardia (pid " + std::to_string(getpid()) +
+                                               ") is running with " + directory + "/launch-only, so it opened the 3 links.");
+  assert(launch_only.server.lines.size() == 4);
+  Running other_refusal(directory + "/other-refusal", Mine());
+  other_refusal.server.answer = [](const std::string&, size_t index) {
+    return "{\"id\":" + std::to_string(index) + ",\"error\":{\"code\":\"refused\",\"message\":\"Not now.\"}}\n";
+  };
+  assert(other_refusal.HandOff(urls).err == Refusal(directory + "/other-refusal", "it refused the links: Not now."));
+  assert(other_refusal.server.lines.size() == 1);
   Running partly(directory + "/partly", Mine());
   partly.server.answer = [](const std::string&, size_t index) { return OpenedCount(index, 2); };
   assert(partly.HandOff(urls).err == "Ardia hand-off: Another Ardia (pid " + std::to_string(getpid()) + ") is running with " +
@@ -559,6 +580,14 @@ void Window(const std::string& directory) {
   assert(still_running.verdict == hand_off::Verdict::kHandedOff);
   assert(still_running.out == "Ardia hand-off: Another Ardia (pid " + pid + ") is already running with " + directory +
                                   "/older-bare.");
+  Running launch_only_bare(directory + "/launch-only-bare", Mine());
+  launch_only_bare.server.answer = BeforeBatchesToALaunch;
+  assert(launch_only_bare.HandOff({}).out == "Ardia hand-off: Another Ardia (pid " + pid + ") is already running with " +
+                                                 directory + "/launch-only-bare.");
+  Running launch_only_private(directory + "/launch-only-private", Mine());
+  launch_only_private.server.answer = BeforeBatchesToALaunch;
+  assert(launch_only_private.HandOff({}, {"ardia", "--incognito"}).err ==
+         Refusal(directory + "/launch-only-private", "--incognito needs a launch of its own"));
   Running older_foreign(directory + "/older-foreign", Mine());
   older_foreign.server.answer = BeforeBatches;
   assert(older_foreign.HandOff({"mailto:a@b.c"}).err ==

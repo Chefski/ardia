@@ -385,7 +385,7 @@ impl AppCoordinator {
         {
             return Err(ControlError::new(
                 "refused",
-                "This connection can only open links.",
+                crate::launch_open::LAUNCH_ONLY_REFUSAL,
             ));
         }
         let answers_while_off = (crate::launch_open::opens_launch_links(method)

@@ -2423,12 +2423,14 @@ prerequisite for naming the Linux executable `ardia`.
   separate `--data-dir`) go to `<data dir>/ArdiaControl.sock` in one request, at most 64 (`PlanLaunch` decides which). Links the shell
   all takes from another app (`ShellTakesUrl`: `http`, `https` or `file`, at most 32 KiB) go as one `open_urls` batch,
   or `open_url` for a single link, so "Put links from other apps first" keeps their order as the singleton's
-  `OpenUrls` does; a running Ardia that answers `unknown_method` (one from before the batch) gets them one `open_url`
-  at a time, as does a batch longer than the socket's 1 MiB line. A launch with no links, with `--new-window`,
+  `OpenUrls` does; a running Ardia from before the batch, which answers `unknown_method` or, to a launch-only peer,
+  refuses with `This connection can only open links.` before it runs anything, gets them one `open_url` at a time, as does a batch longer than the socket's 1 MiB line. A launch with no links, with `--new-window`,
   `--incognito` or `--app=<url>`, or with a link the shell doesn't take from other apps (`chrome://`, `mailto:`, `?
   search text`) sends one `open_window` request (`private` for `--incognito`, its `--app` link and other links as
-  `urls`), which opens a new window as the singleton would, its links resolved like typed input. A running Ardia from
-  before `open_window` answers `unknown_method`, and the launch falls back to the old answer: a bare launch reports it
+  `urls`), which opens a new window as the singleton would, its links resolved like typed input and then held to the
+  same allowlist as links from other apps (`admit_incoming_url`, so `data:`, `view-source:` and most engine pages are
+  refused), each tab placed after the last so the window keeps their order wherever new tabs go. A running Ardia
+  from before `open_window` answers either way above, and the launch falls back to the old answer: a bare launch reports it
   as running, the others are refused for their switch or their links. The socket must
   belong to this user and, when its peer's pid is visible here, be served by the pid the engine lock names (a peer
   in another pid namespace shows no pid, so only its user is checked). A launch with a switch Chromium must honour itself and no window can stand in for

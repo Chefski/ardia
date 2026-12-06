@@ -10,6 +10,7 @@ use crate::links::Batch;
 pub const LAUNCH_URLS: usize = 64;
 pub const LINK_BATCHES: &str = "launch_link_batches";
 pub const WINDOWS_OPENED: &str = "launch_windows_opened";
+pub const LAUNCH_ONLY_REFUSAL: &str = "This connection can only open links.";
 
 pub fn opens_launch_links(method: &str) -> bool {
     matches!(
@@ -39,10 +40,14 @@ fn launch_urls(method: &str, params: &Value, required: bool) -> Result<Vec<Strin
         .collect()
 }
 
-fn opens_in_a_launch_window(input: &str) -> bool {
-    crate::links::is_openable(input)
-        && !crate::links::runs_javascript(input)
-        && !crate::links::has_unsafe_character(&input.replace(' ', ""))
+fn launch_window_target(input: &str, search: &str) -> Option<String> {
+    if !crate::links::is_openable(input)
+        || crate::links::runs_javascript(input)
+        || crate::links::has_unsafe_character(&input.replace(' ', ""))
+    {
+        return None;
+    }
+    crate::links::admit_incoming_url(&ardia_state::omnibox::url::resolve_input(input, search))
 }
 
 impl AppCoordinator {
@@ -87,9 +92,14 @@ impl AppCoordinator {
             }
         };
         let urls = launch_urls(OPEN_WINDOW, params, false)?;
-        if !urls.iter().all(|url| opens_in_a_launch_window(url)) {
+        let search = self.store().snapshot().default_search_engine().url;
+        let Some(targets) = urls
+            .iter()
+            .map(|input| launch_window_target(input, &search))
+            .collect::<Option<Vec<String>>>()
+        else {
             return Err(ControlError::new("bad_request", "that url can't be opened"));
-        }
+        };
         if self.is_shutting_down() {
             return Err(ControlError::new("failed", QUITTING));
         }
@@ -98,11 +108,7 @@ impl AppCoordinator {
             self.open_home_window_now(None);
             return Ok(json!({ "opened": true }));
         }
-        let search = self.store().snapshot().default_search_engine().url;
-        let mut targets = urls
-            .iter()
-            .map(|input| ardia_state::omnibox::url::resolve_input(input, &search))
-            .filter(|url| !url.is_empty());
+        let mut targets = targets.into_iter();
         let failed = |problem: ardia_state::actions::ActionError| {
             ControlError::new("failed", problem.to_string())
         };
@@ -121,16 +127,20 @@ impl AppCoordinator {
         let window = opened
             .window
             .ok_or_else(|| ControlError::new("failed", "no window opened"))?;
+        let mut last = opened.tab;
         for url in targets {
-            self.dispatch_action(Action::NewTab {
-                window: window.clone(),
-                tab: NewTab {
-                    url: Some(url),
-                    background: true,
-                    ..NewTab::default()
-                },
-            })
-            .map_err(failed)?;
+            let added = self
+                .dispatch_action(Action::NewTab {
+                    window: window.clone(),
+                    tab: NewTab {
+                        url: Some(url),
+                        background: true,
+                        after: last.clone(),
+                        ..NewTab::default()
+                    },
+                })
+                .map_err(failed)?;
+            last = added.tab.or(last);
         }
         Ok(json!({ "opened": true }))
     }
@@ -286,6 +296,27 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_window_keeps_its_order_wherever_new_tabs_go() {
+        for position in ["top", "nextToCurrent", "bottom"] {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let app = app(links_first().set("newTabPosition", position));
+            let links = ["https://a.test/", "https://b.test/", "https://c.test/"];
+            for private in [false, true] {
+                app.answer_control("open_window", &json!({ "private": private, "urls": links }))
+                    .unwrap();
+                settle(&app);
+                let kind = if private {
+                    WindowKind::Incognito
+                } else {
+                    WindowKind::Main
+                };
+                let (_, urls) = windows(&app, kind).last().cloned().unwrap();
+                assert_eq!(urls, links, "{position} private={private}");
+            }
+        }
+    }
+
+    #[test]
     fn a_private_launch_window_opens_a_private_window_and_searches_text() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let app = app(links_first());
@@ -315,6 +346,9 @@ mod tests {
         let before = app.store().snapshot().window_order.len();
         for bad in [
             json!({ "urls": ["javascript:alert(1)"] }),
+            json!({ "urls": ["data:text/html,<script>alert(1)</script>"] }),
+            json!({ "urls": ["view-source:https://a.test/"] }),
+            json!({ "urls": ["https://a.test/", "chrome://net-internals"] }),
             json!({ "urls": ["https://a.test/\u{200b}"] }),
             json!({ "urls": [""] }),
             json!({ "urls": "https://a.test/" }),

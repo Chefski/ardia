@@ -436,10 +436,11 @@ Reply ReadReply(const Json& reply, size_t id, size_t most, std::string* message,
   }
   if (!error || result || error->kind != Json::Kind::kObject || (!matches && !connection)) return Reply::kInvalid;
   const Json* code = error->Find("code");
-  if (matches && code && code->kind == Json::Kind::kString && code->text == "unknown_method") {
-    return Reply::kUnknownMethod;
-  }
   const Json* text = error->Find("message");
+  const bool unknown = code && code->kind == Json::Kind::kString && code->text == "unknown_method";
+  const bool launch_only = code && code->kind == Json::Kind::kString && code->text == "refused" && text &&
+                           text->kind == Json::Kind::kString && text->text == kLaunchOnlyRefusal;
+  if (matches && (unknown || launch_only)) return Reply::kUnknownMethod;
   *message = text && text->kind == Json::Kind::kString ? Shown(text->text) : std::string("no reason given");
   return matches ? Reply::kRefused : Reply::kClosed;
 }
