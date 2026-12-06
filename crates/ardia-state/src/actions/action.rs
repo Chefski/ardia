@@ -310,6 +310,10 @@ pub enum Action {
     UntidyTabs {
         tidied: crate::tidy::Tidied,
     },
+    Rearrange {
+        from: Box<crate::arrangement::Arrangement>,
+        to: Box<crate::arrangement::Arrangement>,
+    },
     UndoClear {
         window: WindowId,
     },

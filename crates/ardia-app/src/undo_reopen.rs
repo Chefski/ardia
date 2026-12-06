@@ -1,7 +1,11 @@
-use ardia_state::BrowserState;
+use std::time::{Duration, Instant};
+
 use ardia_state::actions::{Action, Reopened};
+use ardia_state::arrangement::Arrangement;
+use ardia_state::closed::ClosedEntry;
 use ardia_state::tabs::is_new_tab_url;
 use ardia_state::windows::WindowKind;
+use ardia_state::{BrowserState, EntryId, TabId};
 use ardia_ui::primitives::text_editing::{FieldEditState, focused_field};
 
 use crate::coordinator::AppCoordinator;
@@ -37,6 +41,129 @@ pub fn history_key_acts_on_tabs(
         && !page_edits_text
         && !front_window_edits_text(state, field_is_idle)
         && crate::menu_bridge::focused_window(state).is_some()
+}
+
+const REMEMBERED_MOVES: usize = 50;
+const ONE_GESTURE: Duration = Duration::from_millis(100);
+
+pub struct SidebarMove {
+    before: Arrangement,
+    after: Arrangement,
+    newest_closed: Option<EntryId>,
+    at: Instant,
+}
+
+enum Redoable {
+    Close(Reopened),
+    Move(SidebarMove),
+}
+
+#[derive(Default)]
+pub struct KeyHistory {
+    moves: Vec<SidebarMove>,
+    redo: Vec<Redoable>,
+}
+
+impl KeyHistory {
+    fn record(&mut self, before: Arrangement, state: &BrowserState, at: Instant) {
+        let Some(after) = before.current(state) else {
+            return;
+        };
+        if after == before || !after.same_tabs(&before) {
+            return;
+        }
+        self.redo.clear();
+        let newest_closed = newest_closed_id(state, &before);
+        if let Some(last) = self.moves.last_mut()
+            && at.duration_since(last.at) < ONE_GESTURE
+            && last.after == before
+        {
+            last.after = after;
+            last.at = at;
+            return;
+        }
+        if self.moves.len() == REMEMBERED_MOVES {
+            self.moves.remove(0);
+        }
+        self.moves.push(SidebarMove {
+            before,
+            after,
+            newest_closed,
+            at,
+        });
+    }
+
+    fn next_move_back(&self, state: &BrowserState) -> Option<Action> {
+        let last = self.moves.last()?;
+        if newest_closed_id(state, &last.after) != last.newest_closed {
+            return None;
+        }
+        step_between(state, &last.after, &last.before)
+    }
+
+    fn next_redo(&mut self, state: &BrowserState) -> Option<Action> {
+        while let Some(last) = self.redo.last() {
+            let next = match last {
+                Redoable::Close(reopened) => close_again(state, reopened),
+                Redoable::Move(moved) => step_between(state, &moved.before, &moved.after),
+            };
+            if next.is_some() {
+                return next;
+            }
+            self.redo.pop();
+        }
+        None
+    }
+
+    fn forget_redo_after(&mut self, state: &BrowserState, action: &Action) {
+        if asks_to_close(action) && self.next_redo(state).as_ref() != Some(action) {
+            self.redo.clear();
+        }
+    }
+
+    fn moved_back(&mut self) {
+        if let Some(moved) = self.moves.pop() {
+            self.redo.push(Redoable::Move(moved));
+        }
+    }
+
+    fn moved_again(&mut self, state: &BrowserState) {
+        match self.redo.pop() {
+            Some(Redoable::Move(mut moved)) => {
+                moved.newest_closed = newest_closed_id(state, &moved.after);
+                moved.at = Instant::now() - ONE_GESTURE;
+                self.moves.push(moved);
+            }
+            other => self.redo.extend(other),
+        }
+    }
+
+    fn reopened(&mut self, closed_tab: Option<&TabId>, reopened: Reopened) {
+        if let (Some(old), Reopened::Tab(new)) = (closed_tab, &reopened) {
+            let redo = self.redo.iter_mut().filter_map(|step| match step {
+                Redoable::Move(moved) => Some(moved),
+                Redoable::Close(_) => None,
+            });
+            for moved in self.moves.iter_mut().chain(redo) {
+                moved.before.rename_tab(old, new);
+                moved.after.rename_tab(old, new);
+            }
+        }
+        self.redo.push(Redoable::Close(reopened));
+    }
+}
+
+fn step_between(state: &BrowserState, from: &Arrangement, to: &Arrangement) -> Option<Action> {
+    (from.current(state).as_ref() == Some(from)).then(|| Action::Rearrange {
+        from: Box::new(from.clone()),
+        to: Box::new(to.clone()),
+    })
+}
+
+fn newest_closed_id(state: &BrowserState, arrangement: &Arrangement) -> Option<EntryId> {
+    state
+        .newest_closed(Some(&arrangement.window))
+        .map(|entry| entry.id().clone())
 }
 
 fn close_again(state: &BrowserState, reopened: &Reopened) -> Option<Action> {
@@ -75,16 +202,6 @@ fn close_again(state: &BrowserState, reopened: &Reopened) -> Option<Action> {
     }
 }
 
-fn next_redo(state: &BrowserState, undone: &mut Vec<Reopened>) -> Option<Action> {
-    while let Some(last) = undone.last() {
-        if let Some(close) = close_again(state, last) {
-            return Some(close);
-        }
-        undone.pop();
-    }
-    None
-}
-
 fn asks_to_close(action: &Action) -> bool {
     matches!(
         action,
@@ -97,12 +214,6 @@ fn asks_to_close(action: &Action) -> bool {
             | Action::UnloadTopApp { .. }
             | Action::RemoveClosedPin { .. }
     )
-}
-
-fn forget_redo_after(state: &BrowserState, undone: &mut Vec<Reopened>, action: &Action) {
-    if asks_to_close(action) && next_redo(state, undone).as_ref() != Some(action) {
-        undone.clear();
-    }
 }
 
 #[cfg(target_os = "macos")]
@@ -175,25 +286,57 @@ pub fn forward_redo() {}
 
 impl AppCoordinator {
     pub(crate) fn note_close_request(&self, action: &Action) {
-        let mut undone = self.undone_closes.lock();
-        if !undone.is_empty() {
-            forget_redo_after(&self.store().snapshot(), &mut undone, action);
+        let mut history = self.key_history.lock();
+        if !history.redo.is_empty() {
+            history.forget_redo_after(&self.store().snapshot(), action);
         }
+    }
+
+    pub(crate) fn arrangement_before(&self, action: &Action) -> Option<Arrangement> {
+        let state = self.store().snapshot();
+        if !state.settings.undo_reopens_closed_tab {
+            return None;
+        }
+        Arrangement::touched_by(&state, action)
+    }
+
+    pub(crate) fn remember_move(&self, before: Arrangement) {
+        let state = self.store().snapshot();
+        self.key_history
+            .lock()
+            .record(before, &state, Instant::now());
     }
 
     pub fn undo_or_reopen_closed_tab(&self) {
         let state = self.store().snapshot();
-        let can_reopen = self.command_enabled("reopenClosedTab", None);
+        let move_back = self.key_history.lock().next_move_back(&state);
+        let can_step = move_back.is_some() || self.command_enabled("reopenClosedTab", None);
         let idle = focused_field_is_idle(|field| field.can_undo);
-        if !history_key_acts_on_tabs(&state, key_responder_edits_text(), idle, can_reopen) {
+        if !history_key_acts_on_tabs(&state, key_responder_edits_text(), idle, can_step) {
             forward_undo();
             return;
         }
+        if let Some(move_back) = move_back {
+            match self.dispatch_action(move_back) {
+                Ok(_) => {
+                    self.key_history.lock().moved_back();
+                    ardia_telemetry::counts::count("undo_key_sidebar_moves");
+                }
+                Err(problem) => log::debug!("undo couldn't move the sidebar back: {problem}"),
+            }
+            return;
+        }
         let window = crate::menu_bridge::focused_window(&state);
+        let closed_tab = match state.newest_closed(window.as_ref()) {
+            Some(ClosedEntry::Tab(entry)) => entry.tab_id.clone(),
+            _ => None,
+        };
         match self.dispatch_action(Action::ReopenClosed { window }) {
             Ok(outcome) => {
                 if let Some(reopened) = outcome.reopened {
-                    self.undone_closes.lock().push(reopened);
+                    self.key_history
+                        .lock()
+                        .reopened(closed_tab.as_ref(), reopened);
                     ardia_telemetry::counts::count("undo_key_reopens");
                 }
             }
@@ -203,7 +346,7 @@ impl AppCoordinator {
 
     pub fn redo_or_close_reopened_tab(&self) {
         let state = self.store().snapshot();
-        let redo = next_redo(&state, &mut self.undone_closes.lock());
+        let redo = self.key_history.lock().next_redo(&state);
         let idle = focused_field_is_idle(|field| field.can_redo);
         let acts =
             history_key_acts_on_tabs(&state, key_responder_edits_text(), idle, redo.is_some());
@@ -211,9 +354,15 @@ impl AppCoordinator {
             forward_redo();
             return;
         };
+        let moves = matches!(redo, Action::Rearrange { .. });
         match self.dispatch_action(redo) {
+            Ok(_) if moves => {
+                let after = self.store().snapshot();
+                self.key_history.lock().moved_again(&after);
+                ardia_telemetry::counts::count("redo_key_sidebar_moves");
+            }
             Ok(_) => ardia_telemetry::counts::count("redo_key_recloses"),
-            Err(problem) => log::debug!("redo couldn't close the reopened tab: {problem}"),
+            Err(problem) => log::debug!("redo couldn't run: {problem}"),
         }
     }
 }
@@ -328,36 +477,39 @@ mod tests {
             .expect("what came back")
     }
 
-    fn two_reopened() -> (BrowserState, IdGen, Vec<Reopened>) {
+    fn two_reopened() -> (BrowserState, IdGen, KeyHistory) {
         let (mut state, ids) = browser();
         for url in ["https://b.example", "https://c.example"] {
             let tab = open(&mut state, &ids, url);
             act(&mut state, &ids, close(&tab));
         }
-        let undone = vec![reopen(&mut state, &ids), reopen(&mut state, &ids)];
-        (state, ids, undone)
+        let mut history = KeyHistory::default();
+        for _ in 0..2 {
+            history.reopened(None, reopen(&mut state, &ids));
+        }
+        (state, ids, history)
     }
 
     #[test]
     fn redo_closes_what_undo_reopened_newest_first() {
-        let (mut state, ids, mut undone) = two_reopened();
+        let (mut state, ids, mut history) = two_reopened();
         for left in [2, 1] {
-            let redo = next_redo(&state, &mut undone).expect("redo");
-            assert_eq!(undone.len(), left);
-            forget_redo_after(&state, &mut undone, &redo);
-            assert_eq!(undone.len(), left, "its own close keeps the history");
-            assert_eq!(next_redo(&state, &mut undone), Some(redo.clone()));
+            let redo = history.next_redo(&state).expect("redo");
+            assert_eq!(history.redo.len(), left);
+            history.forget_redo_after(&state, &redo);
+            assert_eq!(history.redo.len(), left, "its own close keeps the history");
+            assert_eq!(history.next_redo(&state), Some(redo.clone()));
             act(&mut state, &ids, redo);
         }
-        assert!(next_redo(&state, &mut undone).is_none());
+        assert!(history.next_redo(&state).is_none());
     }
 
     #[test]
     fn another_close_ends_the_redo_history() {
-        let (mut state, ids, mut undone) = two_reopened();
+        let (mut state, ids, mut history) = two_reopened();
         let other = open(&mut state, &ids, "https://d.example");
-        forget_redo_after(&state, &mut undone, &close(&other));
-        assert!(undone.is_empty());
+        history.forget_redo_after(&state, &close(&other));
+        assert!(history.redo.is_empty());
     }
 
     #[test]
@@ -373,16 +525,18 @@ mod tests {
             },
         );
         act(&mut state, &ids, close(&tab));
-        let mut undone = vec![reopen(&mut state, &ids)];
-        assert!(next_redo(&state, &mut undone).is_some());
+        let mut history = KeyHistory::default();
+        history.reopened(None, reopen(&mut state, &ids));
+        assert!(history.next_redo(&state).is_some());
     }
 
     #[test]
     fn what_is_already_closed_does_not_hide_older_redos() {
-        let (mut state, ids, mut undone) = two_reopened();
-        let Some(Reopened::Tab(newest)) = undone.last().cloned() else {
-            panic!("reopened {undone:?}");
+        let (mut state, ids, mut history) = two_reopened();
+        let Some(Redoable::Close(Reopened::Tab(newest))) = history.redo.last() else {
+            panic!("a reopened tab");
         };
+        let newest = newest.clone();
         act(
             &mut state,
             &ids,
@@ -392,8 +546,95 @@ mod tests {
             },
         );
         act(&mut state, &ids, close(&newest));
-        assert!(next_redo(&state, &mut undone).is_some());
-        assert_eq!(undone.len(), 1);
+        assert!(history.next_redo(&state).is_some());
+        assert_eq!(history.redo.len(), 1);
+    }
+
+    #[test]
+    fn sidebar_moves_go_back_and_forth_around_a_closed_tab() {
+        let (mut state, ids) = browser();
+        let window = state.window_order[0].clone();
+        let first = state.window(window.as_str()).expect("window").tab_ids[0].clone();
+        let second = state
+            .apply(
+                Action::NewTab {
+                    window: window.clone(),
+                    tab: NewTab {
+                        url: Some("https://b.example".into()),
+                        ..NewTab::default()
+                    },
+                },
+                2,
+                &ids,
+            )
+            .expect("tab")
+            .tab
+            .expect("id");
+        let start = Instant::now();
+        let mut history = KeyHistory::default();
+        let mut shapes = Vec::new();
+        for (step, action) in [
+            Action::SetPin {
+                tab: first,
+                pin: Some(ardia_state::model::TabPin::Row),
+            },
+            Action::CreateGroup {
+                tabs: vec![second.clone()],
+                name: "Folder".into(),
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let before = Arrangement::touched_by(&state, &action).expect("tracked");
+            shapes.push(before.clone());
+            act(&mut state, &ids, action);
+            history.record(before, &state, start + ONE_GESTURE * 2 * step as u32);
+        }
+        let end = shapes[0].current(&state).expect("window");
+        act(
+            &mut state,
+            &ids,
+            Action::CloseTabs {
+                tabs: vec![second.clone()],
+                last_closes_window: false,
+            },
+        );
+        assert!(history.next_move_back(&state).is_none());
+        let back = state
+            .apply(
+                Action::ReopenClosed {
+                    window: Some(window),
+                },
+                2,
+                &ids,
+            )
+            .expect("reopen")
+            .reopened;
+        let Some(Reopened::Tab(returned)) = back else {
+            panic!("reopened {back:?}");
+        };
+        history.reopened(Some(&second), Reopened::Tab(returned.clone()));
+        for expected in shapes.iter().rev() {
+            let step = history.next_move_back(&state).expect("a move to undo");
+            act(&mut state, &ids, step);
+            history.moved_back();
+            let mut expected = expected.clone();
+            expected.rename_tab(&second, &returned);
+            assert_eq!(expected.current(&state), Some(expected.clone()));
+        }
+        for _ in 0..2 {
+            let step = history.next_redo(&state).expect("a move to redo");
+            act(&mut state, &ids, step);
+            history.moved_again(&state);
+        }
+        let mut end = end;
+        end.rename_tab(&second, &returned);
+        assert_eq!(end.current(&state), Some(end.clone()));
+        assert!(matches!(
+            history.next_redo(&state),
+            Some(Action::CloseTabs { tabs, .. }) if tabs == [returned]
+        ));
     }
 
     #[cfg(target_os = "macos")]

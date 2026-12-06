@@ -437,7 +437,7 @@ pub struct AppCoordinator {
     #[cfg(not(target_os = "macos"))]
     sync_pickers: Mutex<HashMap<uuid::Uuid, SyncFolderReply>>,
     effects: Mutex<Vec<ShellEffect>>,
-    pub(crate) undone_closes: Mutex<Vec<ardia_state::actions::Reopened>>,
+    pub(crate) key_history: Mutex<crate::undo_reopen::KeyHistory>,
     jobs: Mutex<VecDeque<Job>>,
     pub(crate) feed: Arc<EngineFeed>,
     waker: Mutex<Option<Waker>>,
@@ -566,7 +566,7 @@ impl AppCoordinator {
             #[cfg(not(target_os = "macos"))]
             sync_pickers: Mutex::default(),
             effects: Mutex::new(Vec::new()),
-            undone_closes: Mutex::default(),
+            key_history: Mutex::default(),
             jobs: Mutex::new(VecDeque::new()),
             feed,
             waker: Mutex::new(None),
@@ -1588,7 +1588,11 @@ impl AppCoordinator {
             Action::PromoteLittleArdia { window } => Some(window.clone()),
             _ => None,
         };
+        let arranged = self.arrangement_before(&action);
         let outcome = self.store.dispatch(action)?;
+        if let Some(before) = arranged {
+            self.remember_move(before);
+        }
         if let Some(window) = promoting.as_ref() {
             crate::little_handoff::promoted(window);
         }

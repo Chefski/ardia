@@ -37,6 +37,7 @@ mod pin_mirror;
 mod placement;
 mod profile_moves;
 mod profile_ops;
+mod rearrange;
 mod reopen;
 mod shared_ungroup;
 mod split_ops;
@@ -663,6 +664,7 @@ impl<'a> Tx<'a> {
                 self.clean_up_tabs(&tabs);
                 Ok(())
             }
+            Action::Rearrange { from, to } => self.rearrange(&from, &to),
             Action::UndoClear { window } => self.undo_clear(&window).map(|_| ()),
             Action::RemoveClosedPin { tab } => self.remove_closed_pin(&tab).map(|_| ()),
             Action::TidyTabs { window, profile } => self.tidy_tabs(&window, profile.as_ref()),

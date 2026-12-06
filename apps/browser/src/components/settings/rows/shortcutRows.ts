@@ -20,7 +20,7 @@ export const shortcutRows = {
         undoReopensClosedTab: {
           title: `${keyText("⌘Z")} reopens closed tabs`,
           explained: true,
-          description: `Outside text fields, and ${keyText("⇧⌘Z")} closes them again. In a text field, ${keyText("⌘Z")} still undoes typing.`,
+          description: `Outside text fields, ${keyText("⌘Z")} also undoes moving, pinning and filing tabs, and ${keyText("⇧⌘Z")} redoes. In a text field, ${keyText("⌘Z")} still undoes typing.`,
           keywords: ["undo", "undo close tab", "reopen", "restore tab", "arc", "cmd z"],
         },
       },
