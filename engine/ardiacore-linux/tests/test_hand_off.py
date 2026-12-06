@@ -209,8 +209,8 @@ class HandOffTests(unittest.TestCase):
         self.assertIn('return std::string(kHandOffSentinel, kMarker.size()) + Printable(message);', core)
         self.assertEqual(core.count('outcome.err ='), 1)
         self.assertIn('outcome.err = Line(message);', core)
-        self.assertEqual(core.count('outcome.out ='), 3)
-        self.assertEqual(core.count('outcome.out = Line(who + '), 3)
+        self.assertEqual(core.count('outcome.out ='), 4)
+        self.assertEqual(core.count('outcome.out = Line(who + '), 4)
         self.assertEqual(core.count('kMarker'), 1)
         glue = (LINUX / 'ac_linux_hand_off_launch.cc').read_text()
         self.assertEqual(glue.count('fprintf('), 2)
@@ -325,7 +325,10 @@ class HandOffTests(unittest.TestCase):
         self.assertLess(earlier.index('AwaitGrace('), earlier.index('release_singleton();'))
         self.assertEqual(earlier.count('release_singleton();'), 1)
         hand = core[core.index('Outcome Hand(const Launch& launch,'):core.index('std::string_view TrimmedAsChromiumReadsIt(')]
-        self.assertLess(hand.index('SwitchNeedingOwnLaunch(launch.argv)'), hand.index('ReachSocket('))
+        self.assertLess(hand.index('PlanLaunch(launch.argv'), hand.index('ReachSocket('))
+        self.assertLess(hand.index('if (plan.kind == Plan::Kind::kRefuse) return refuse_as('), hand.index('ReachSocket('))
+        window = hand[hand.index('if (plan.kind == Plan::Kind::kWindow) {'):hand.index('const Takeable& takeable = plan.takeable;')]
+        self.assertLess(window.index('plan.bare && Released(recheck)'), window.index('OpenWindowRequest('))
         guard = core[core.index('OwnerSocket GuardProfile('):core.index('Outcome RefuseBesideSilentOwner(')]
         for call in ('release_singleton', 'Failed(', 'Outcome'):
             self.assertNotIn(call, guard)
