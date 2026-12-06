@@ -194,6 +194,7 @@ source_set("ardia") {
     "//chrome/browser/task_manager",
     "//chrome/browser/ui/color:color_headers",
     "//chrome/browser/ui/views/overlay",
+    "//chrome/browser/ui/zoom",
     "//chrome/common",
     "//chrome/common/extensions/api",
     "//components/autofill/core/browser",

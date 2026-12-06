@@ -1,7 +1,6 @@
 import {
   allEngines, controllingExtensionEngine, customEnginesFrom, appUrlRoute, engineById, extensionEngineId, fixupUrl, makeCustomEngine, resolveInput,
-  validateEngine, validSearchTemplate, isProviderEntryList,
-  type CustomSearchEngine, type EngineInput, type ExtensionSearchEngine, type SearchEngine, type ProviderEntry,
+  validateEngine, validSearchTemplate, isProviderEntryList, type CustomSearchEngine, type EngineInput, type ExtensionSearchEngine, type SearchEngine, type ProviderEntry,
 } from "@ardia/core";
 import type { StateCreator } from "zustand";
 import { fromLegacyUrl } from "../../lib/legacy";
@@ -10,6 +9,7 @@ import { DEFAULT_SIDEBAR_WIDTH, PAGE_FRAME, validPageFrame } from "../../lib/win
 import { SIDEBAR_TEXT_SIZES } from "../../lib/themeLook";
 import { TAB_CORNERS, validTabCorners } from "../../lib/tabCorners";
 import { INTERFACE_SCALE, INTERFACE_SCALE_STEPS, validInterfaceScale } from "../../lib/interfaceScale";
+import { DEFAULT_PAGE_ZOOM_STEPS, validDefaultPageZoom } from "../../lib/pageZoom";
 import { isFields, isString, isStringList } from "../../lib/decode";
 import type { SavedObject } from "../../lib/savedDocument";
 import type { JsonSchema } from "../../lib/jsonSchema";
@@ -107,7 +107,7 @@ export const SETTING_SPECS = {
   autoPictureInPicture: flag(true, SYNCED),
   playingNowAcrossProfiles: flag(false, SYNCED),
   sidebarMediaControls: flag(true, SYNCED),
-  commandScrollZoom: flag(true, SYNCED),
+  commandScrollZoom: flag(true, SYNCED), defaultPageZoom: shaped<number>(1, validDefaultPageZoom, { type: "number", enum: DEFAULT_PAGE_ZOOM_STEPS }),
   blockAutoplayEverywhere: flag(false, SYNCED),
   blockNotificationRequests: flag(false, SYNCED),
   videoUpscaling: flag(true, SYNCED),

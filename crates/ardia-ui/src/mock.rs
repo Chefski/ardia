@@ -1508,13 +1508,18 @@ impl UiHost for MockUiHost {
             tab: tab.clone(),
             direction,
         });
-        let current = self
-            .store
-            .read(|state| state.tab(tab.as_str()).map_or(1.0, |t| t.zoom));
-        self.act(Action::SetZoom {
-            tab,
-            zoom: zoom_after(current, direction),
+        let (current, default) = self.store.read(|state| {
+            (
+                state.tab(tab.as_str()).map_or(1.0, |t| t.zoom),
+                state.settings.page_zoom(),
+            )
         });
+        let zoom = if direction == 0 {
+            default
+        } else {
+            zoom_after(current, direction)
+        };
+        self.act(Action::SetZoom { tab, zoom });
     }
 
     fn find_in_page(&self, tab: TabId, query: String, forward: bool) {

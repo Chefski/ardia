@@ -85,6 +85,19 @@ pub const INTERFACE_SCALE_MIN: f64 = 0.8;
 pub const INTERFACE_SCALE_MAX: f64 = 1.5;
 pub const INTERFACE_SCALE_STEP: f64 = 0.05;
 pub const TAB_CORNERS_MAX: f64 = 20.0;
+pub const DEFAULT_PAGE_ZOOM_STOPS: [(u16, f64); 11] = [
+    (50, 0.5),
+    (67, 2.0 / 3.0),
+    (75, 0.75),
+    (80, 0.8),
+    (90, 0.9),
+    (100, 1.0),
+    (110, 1.1),
+    (125, 1.25),
+    (150, 1.5),
+    (175, 1.75),
+    (200, 2.0),
+];
 pub const MAX_LAUNCH_ACTIONS: usize = 20;
 pub const COMMAND_BAR_START_MAX_TABS: u64 = 50;
 
@@ -175,6 +188,20 @@ pub fn valid_interface_scale(v: &f64) -> bool {
     }
     let percent = (v * 100.0).round();
     (v * 100.0 - percent).abs() < 1e-6 && (80.0..=150.0).contains(&percent) && percent % 5.0 == 0.0
+}
+
+fn page_zoom_stop(v: f64) -> Option<f64> {
+    if !v.is_finite() {
+        return None;
+    }
+    DEFAULT_PAGE_ZOOM_STOPS
+        .iter()
+        .find(|(percent, _)| (v * 100.0 - f64::from(*percent)).abs() < 1e-6)
+        .map(|(_, factor)| *factor)
+}
+
+pub fn valid_default_page_zoom(v: &f64) -> bool {
+    page_zoom_stop(*v).is_some()
 }
 
 #[expect(
@@ -373,6 +400,7 @@ settings! {
     playing_now_across_profiles: "playingNowAcrossProfiles" => bool = false, any, true;
     sidebar_media_controls: "sidebarMediaControls" => bool = true, any, true;
     command_scroll_zoom: "commandScrollZoom" => bool = true, any, true;
+    default_page_zoom: "defaultPageZoom" => f64 = 1.0, valid_default_page_zoom, false;
     block_autoplay_everywhere: "blockAutoplayEverywhere" => bool = false, any, true;
     block_notification_requests: "blockNotificationRequests" => bool = false, any, true;
     video_upscaling: "videoUpscaling" => bool = true, any, true;
@@ -621,6 +649,18 @@ impl Settings {
         }
     }
 
+    pub fn page_zoom(&self) -> f64 {
+        page_zoom_stop(self.default_page_zoom).unwrap_or(1.0)
+    }
+
+    pub fn page_zoom_percent(&self) -> u16 {
+        let factor = self.page_zoom();
+        DEFAULT_PAGE_ZOOM_STOPS
+            .iter()
+            .find(|(_, stop)| stop.to_bits() == factor.to_bits())
+            .map_or(100, |(percent, _)| *percent)
+    }
+
     pub fn page_frame(&self) -> u8 {
         self.page_frame
             .clamp(f64::from(PAGE_FRAME_MIN), f64::from(PAGE_FRAME_MAX)) as u8
@@ -816,7 +856,7 @@ mod tests {
         keys.dedup();
         assert_eq!(keys.len(), SETTINGS.len());
         assert_eq!(Settings::from_value(Some(&Value::Object(fields))), defaults);
-        assert_eq!(SETTINGS.len(), 141);
+        assert_eq!(SETTINGS.len(), 142);
         assert_eq!(SETTINGS.iter().filter(|s| !s.config_file).count(), 17);
     }
 
@@ -848,6 +888,23 @@ mod tests {
         for bad in [0.75, 1.55, 1.07, f64::NAN] {
             assert!(!valid_interface_scale(&bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn default_page_zoom_takes_only_the_zoom_stops_and_snaps_two_thirds() {
+        for ok in [0.5, 0.67, 0.9, 1.0, 1.25, 1.75, 2.0] {
+            assert!(valid_default_page_zoom(&ok), "{ok}");
+        }
+        for bad in [0.25, 2.0 / 3.0, 1.2, 2.5, 0.0, f64::NAN] {
+            assert!(!valid_default_page_zoom(&bad), "{bad}");
+        }
+        let mut settings = Settings::default();
+        assert_eq!(settings.page_zoom(), 1.0);
+        settings.set("defaultPageZoom", &json!(0.67)).unwrap();
+        assert_eq!(settings.page_zoom(), 2.0 / 3.0);
+        assert_eq!(settings.page_zoom_percent(), 67);
+        assert!(settings.set("defaultPageZoom", &json!(3)).is_err());
+        assert_eq!(settings.default_page_zoom, 0.67);
     }
 
     #[test]

@@ -633,7 +633,7 @@ fn address(
         reader_available: reader.available || feed.reader_available.contains(&tab.id),
         translate_offered: translate.available && translate.source.is_some(),
         translated: translate.available && translate.translated,
-        zoomed: (tab.zoom - 1.0).abs() > 0.001,
+        zoomed: (tab.zoom - c.state.settings.page_zoom()).abs() > 0.001,
         zoom_open: popover_is(c, &Popover::Zoom),
         popups: tab.live.blocked_popups.len(),
         insecure,
@@ -869,9 +869,9 @@ fn address(
                 .when(shown.zoom, |this| {
                     this.child(bar.field(
                         "url-zoom",
-                        if (tab.zoom - 1.0).abs() <= 0.001 {
+                        if (tab.zoom - c.state.settings.page_zoom()).abs() <= 0.001 {
                             Icon::Search
-                        } else if tab.zoom > 1.0 {
+                        } else if tab.zoom > c.state.settings.page_zoom() {
                             Icon::ZoomIn
                         } else {
                             Icon::ZoomOut

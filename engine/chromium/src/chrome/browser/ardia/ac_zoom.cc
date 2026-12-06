@@ -6,6 +6,8 @@
 
 #include "base/callback_list.h"
 #include "base/functional/bind.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/zoom/chrome_zoom_level_prefs.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/host_zoom_map.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
@@ -93,4 +95,19 @@ AC_PROFILE_CALL(ac_zoom_set, ardia::OffTheRecord::kAllow) {
       host, blink::ZoomValuesEqual(level, 0) ? map->GetDefaultZoomLevel()
                                              : level);
   call.TakeReply().Ok();
+}
+
+AC_PROFILE_CALL(ac_zoom_default) {
+  ChromeZoomLevelPrefs* prefs = call.profile()->GetZoomLevelPrefs();
+  if (!prefs) {
+    return call.TakeReply().Error("no zoom prefs");
+  }
+  if (std::optional<double> level = call.args().FindDouble("level")) {
+    if (!std::isfinite(*level)) {
+      return call.TakeReply().Error("level must be finite");
+    }
+    prefs->SetDefaultZoomLevelPref(*level);
+  }
+  call.TakeReply().Send(
+      base::DictValue().Set("level", prefs->GetDefaultZoomLevelPref()));
 }

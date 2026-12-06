@@ -366,11 +366,28 @@ impl Tx<'_> {
                     inferring,
                 ));
             }
+            let (was_zoom, page_zoom) = (self.s.settings.page_zoom(), settings.page_zoom());
             self.s.settings = Arc::new(settings);
             self.s.settings_meta = Arc::new(meta);
             self.out.changes.note(Topics::SETTINGS, false);
+            if was_zoom.to_bits() != page_zoom.to_bits() {
+                self.follow_default_page_zoom(was_zoom, page_zoom);
+            }
         }
         self.drop_window_overrides(applied.auto_hide_changed, clear_tab_layouts);
+    }
+
+    fn follow_default_page_zoom(&mut self, was: f64, now: f64) {
+        let following: Vec<TabId> = self
+            .s
+            .tabs
+            .values()
+            .filter(|t| (t.zoom - was).abs() < 1e-3)
+            .map(|t| t.id.clone())
+            .collect();
+        for tab in following {
+            let _ = self.edit_tab(&tab, Topics::TABS, false, |t| t.zoom = now);
+        }
     }
 
     fn drop_window_overrides(&mut self, auto_hide: bool, tab_layout: bool) {

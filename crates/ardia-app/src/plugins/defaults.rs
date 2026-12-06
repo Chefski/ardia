@@ -65,6 +65,7 @@ pub const CONFIG_SETTING_KEYS: &[&str] = &[
     "playingNowAcrossProfiles",
     "sidebarMediaControls",
     "commandScrollZoom",
+    "defaultPageZoom",
     "blockAutoplayEverywhere",
     "videoUpscaling",
     "sidebarWidth",

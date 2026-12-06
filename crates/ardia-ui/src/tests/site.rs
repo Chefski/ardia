@@ -597,6 +597,54 @@ fn a_zoom_reset_at_100_percent_still_reaches_the_page(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn command_zero_returns_to_the_default_page_zoom_and_only_other_zooms_show(
+    cx: &mut TestAppContext,
+) {
+    let (browser, tab) = web_browser(cx);
+    browser.act(
+        cx,
+        ardia_state::Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new()
+                .set("defaultPageZoom", 1.25)
+                .set("addressBarButtons", "always"),
+            from_sync: false,
+        },
+    );
+    let zoom = |browser: &Browser| browser.state().tab(tab.as_str()).expect("tab").zoom;
+    assert_eq!(
+        zoom(&browser),
+        1.25,
+        "the open page follows the new default"
+    );
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "url-zoom").is_none(),
+        "the default zoom is not marked as zoomed"
+    );
+    browser.keys(cx, "cmd-=");
+    assert_eq!(zoom(&browser), 1.5);
+    send(&browser, cx, Msg::TogglePopover(Popover::Zoom));
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "url-zoom").is_some(), "150% is marked");
+    browser.keys(cx, "cmd-0");
+    assert_eq!(
+        zoom(&browser),
+        1.25,
+        "⌘0 goes back to the default, not 100%"
+    );
+    browser.keys(cx, "cmd--");
+    assert_eq!(zoom(&browser), 1.1);
+    send(&browser, cx, Msg::TogglePopover(Popover::SiteControls));
+    browser.click(cx, "site-more");
+    browser.click(cx, "site-zoom-reset");
+    assert_eq!(
+        zoom(&browser),
+        1.25,
+        "Site Controls' Reset goes to the default too"
+    );
+}
+
+#[gpui::test]
 fn a_menu_zoom_handed_to_the_window_zooms_once_and_shows_the_bubble(cx: &mut TestAppContext) {
     let (browser, tab) = web_browser(cx);
     let zooms = |browser: &Browser| {

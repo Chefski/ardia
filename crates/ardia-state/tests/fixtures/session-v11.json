@@ -731,6 +731,7 @@
   "commandBarPlacement": "field",
   "commandBarStart": {},
   "commandScrollZoom": true,
+  "defaultPageZoom": 1,
   "compactCliPill": true,
   "compactToolbar": false,
   "customSearchEngines": [],

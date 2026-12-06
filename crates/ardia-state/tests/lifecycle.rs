@@ -2115,3 +2115,35 @@ fn closing_the_empty_card_beside_kept_top_apps_counts_the_window_it_closes() {
         );
     }
 }
+
+#[test]
+fn tabs_at_the_default_page_zoom_follow_it_and_zoomed_sites_keep_theirs() {
+    let mut w = World::new();
+    let win = w.open();
+    let plain = w.open_tab(&win, "plain.com");
+    let zoomed = w.open_tab(&win, "zoomed.com");
+    w.act(Action::SetZoom {
+        tab: zoomed.clone(),
+        zoom: 1.5,
+    });
+    let zoom_of = |w: &World, tab: &TabId| w.state.tab(tab.as_str()).unwrap().zoom;
+    let set_default = |w: &mut World, zoom: f64| {
+        w.act(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("defaultPageZoom", zoom),
+            from_sync: false,
+        })
+    };
+    let changed = set_default(&mut w, 1.25);
+    assert!(changed.changes.persists_session());
+    assert_eq!(zoom_of(&w, &plain), 1.25);
+    assert_eq!(zoom_of(&w, &zoomed), 1.5);
+    set_default(&mut w, 0.67);
+    assert_eq!(zoom_of(&w, &plain), 2.0 / 3.0);
+    assert_eq!(zoom_of(&w, &zoomed), 1.5);
+    set_default(&mut w, 1.0);
+    assert_eq!(zoom_of(&w, &plain), 1.0);
+    set_default(&mut w, 3.0);
+    assert_eq!(w.state.settings.default_page_zoom, 1.0);
+    assert_eq!(zoom_of(&w, &plain), 1.0);
+    check_invariants(&w.state);
+}

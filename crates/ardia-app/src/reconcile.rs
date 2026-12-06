@@ -397,6 +397,7 @@ impl AppCoordinator {
             }
         }
         let state = self.store().snapshot();
+        self.apply_default_page_zoom(state.settings.page_zoom());
         self.apply_tab_settings(&state, &engine);
         self.apply_auto_pip_for(&state, &engine);
         self.apply_video_upscaling(state.settings.video_upscaling, &engine);

@@ -7,7 +7,7 @@ use crate::scale::px;
 use ardia_state::commands::{COMMANDS, Command};
 use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
 use ardia_state::model::TabLayout;
-use ardia_state::settings::{Settings, SettingsPatch};
+use ardia_state::settings::{DEFAULT_PAGE_ZOOM_STOPS, Settings, SettingsPatch};
 use ardia_state::shortcuts::Platform;
 use ardia_state::{Action, ProfileId};
 use gpui::{
@@ -3036,6 +3036,20 @@ fn custom_control(view: &SettingsWindowView, row: &'static Row, which: Custom) -
             })
         }
         Custom::InterfaceSize => interface_size(view),
+        Custom::DefaultPageZoom => {
+            let current = settings.page_zoom_percent().to_string();
+            let options = DEFAULT_PAGE_ZOOM_STOPS
+                .iter()
+                .map(|(percent, _)| (percent.to_string(), format!("{percent}%")))
+                .collect();
+            choice_popup(view, id, &current, options, 90., false, |value| {
+                value
+                    .parse::<u16>()
+                    .map(|percent| set("defaultPageZoom", f64::from(percent) / 100.0))
+                    .into_iter()
+                    .collect()
+            })
+        }
         Custom::SyncSection
         | Custom::SyncSectionPart
         | Custom::ProfileBar

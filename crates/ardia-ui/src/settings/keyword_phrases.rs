@@ -1214,6 +1214,22 @@ pub const PHRASES: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "appearance.defaultPageZoom",
+        &[
+            "page zoom",
+            "default zoom",
+            "zoom level",
+            "web page size",
+            "page size",
+            "text size",
+            "bigger",
+            "smaller",
+            "larger",
+            "accessibility",
+            "low vision",
+        ],
+    ),
+    (
         "appearance.sidebarTextSize",
         &[
             "bigger text",
@@ -1757,14 +1773,11 @@ pub const PHRASES: &[(&str, &[&str])] = &[
         "advanced.chromeSettings",
         &[
             "chrome://settings",
-            "zoom",
-            "page zoom",
             "font",
             "font size",
             "fonts",
             "accessibility",
             "languages",
-            "default zoom",
             "chrome settings",
         ],
     ),

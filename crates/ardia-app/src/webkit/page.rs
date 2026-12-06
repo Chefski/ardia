@@ -20,6 +20,26 @@ pub fn set_fraud_warnings(on: bool) -> bool {
     changed
 }
 
+static DEFAULT_ZOOM: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1.0f64.to_bits());
+
+pub fn default_zoom() -> f64 {
+    f64::from_bits(DEFAULT_ZOOM.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+pub fn set_default_zoom(zoom: f64) -> bool {
+    if !zoom.is_finite() || zoom <= 0.0 {
+        return false;
+    }
+    let changed =
+        DEFAULT_ZOOM.swap(zoom.to_bits(), std::sync::atomic::Ordering::Relaxed) != zoom.to_bits();
+    #[cfg(target_os = "macos")]
+    if changed {
+        mac::follow_default_zoom(zoom);
+    }
+    changed
+}
+
 #[derive(Clone)]
 pub struct PageSpec {
     pub tab: TabId,
@@ -1567,7 +1587,7 @@ mod mac {
             z.borrow()
                 .get(&(profile.to_owned(), host.to_owned()))
                 .copied()
-                .unwrap_or(1.0)
+                .unwrap_or_else(super::default_zoom)
         })
     }
 
@@ -1578,7 +1598,7 @@ mod mac {
         ZOOMS.with(|z| {
             let mut z = z.borrow_mut();
             let key = (profile.to_owned(), host.to_owned());
-            if (zoom - 1.0).abs() < 0.001 {
+            if (zoom - super::default_zoom()).abs() < 0.001 {
                 z.remove(&key);
             } else {
                 z.insert(key, zoom);
@@ -2852,7 +2872,11 @@ mod mac {
             if direction == 0 {
                 let _: () = unsafe { msg_send![&*page.web, setMagnification: 1.0f64] };
             }
-            let next = next_zoom(unsafe { page.web.pageZoom() }, direction);
+            let next = if direction == 0 {
+                super::default_zoom()
+            } else {
+                next_zoom(unsafe { page.web.pageZoom() }, direction)
+            };
             apply_zoom(page, next);
         });
     }
@@ -3300,6 +3324,27 @@ mod mac {
 
     pub fn set_host_zoom(profile: &str, host: &str, zoom: f64) {
         store_zoom(profile, host, zoom);
+    }
+
+    pub(super) fn follow_default_zoom(zoom: f64) {
+        ZOOMS.with(|z| {
+            z.borrow_mut()
+                .retain(|_, kept| (*kept - zoom).abs() >= 0.001)
+        });
+        PAGES.with(|pages| {
+            for page in pages.borrow().values() {
+                let host = host_of(&current_url(&page.web));
+                let profile = page.delegate.ivars().profile.borrow().clone();
+                let overridden = ZOOMS.with(|z| z.borrow().contains_key(&(profile, host.clone())));
+                if host.is_empty() || overridden {
+                    continue;
+                }
+                if (unsafe { page.web.pageZoom() } - zoom).abs() > 0.001 {
+                    unsafe { page.web.setPageZoom(zoom) };
+                    page.delegate.emit(WebKitEvent::Zoom(zoom));
+                }
+            }
+        });
     }
 
     pub fn count() -> usize {

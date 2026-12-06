@@ -255,13 +255,16 @@ pub fn zoom_stepper(c: &Chrome, tab: &Tab, percent: bool) -> AnyElement {
                     .w(px(44.))
                     .text_center()
                     .text_size(px(type_size::small()))
-                    .text_color(if (tab.zoom - 1.0).abs() < f64::EPSILON {
+                    .text_color(if (tab.zoom - c.state.settings.page_zoom()).abs() < 0.001 {
                         p.text_secondary
                     } else {
                         p.text
                     })
                     .cursor_pointer()
-                    .tooltip(tooltip("Reset to 100%".into(), p))
+                    .tooltip(tooltip(
+                        format!("Reset to {}%", c.state.settings.page_zoom_percent()).into(),
+                        p,
+                    ))
                     .on_click(step(0))
                     .child(model::zoom_percent(tab.zoom)),
             )
