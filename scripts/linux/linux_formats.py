@@ -161,7 +161,8 @@ DEB_UPDATER = ('openssl',)
 DEB_RECOMMENDS = ('polkitd | policykit-1', 'pkexec | policykit-1')
 BROWSER_ALTERNATIVES = ('x-www-browser', 'gnome-www-browser')
 RPM_GPU_LOADED_AT_RUNTIME = ('libEGL.so.1()(64bit)', 'libGL.so.1()(64bit)')
-RPM_REQUIRES = ('libgtk-3.so.0()(64bit)', 'libsecret-1.so.0()(64bit)', *RPM_GPU_LOADED_AT_RUNTIME, 'liberation-fonts', 'xdg-utils',
+RPM_VULKAN_LOADER = 'libvulkan.so.1'
+RPM_REQUIRES = ('libgtk-3.so.0()(64bit)', 'libsecret-1.so.0()(64bit)', 'liberation-fonts', 'xdg-utils',
                 '(curl or curl-minimal)', 'openssl', 'ca-certificates')
 RPM_RECOMMENDS = ('polkit', '/usr/bin/pkexec', '(Mesa-dri or mesa-dri-drivers)', '(libvulkan_lvp or mesa-vulkan-drivers)')
 PLUGIN_LAUNCHER = 'ardia-plugin-launcher'
@@ -477,6 +478,10 @@ def rpm_scriptlet(name):
     return '\n'.join(lines).strip() + '\n'
 
 
+def rpm_gpu_requires(sonames):
+    return [*RPM_GPU_LOADED_AT_RUNTIME, *([] if RPM_VULKAN_LOADER in sonames else [f'{RPM_VULKAN_LOADER}()(64bit)'])]
+
+
 def rpm_spec(version, sonames, tree, date):
     optional = '|'.join(re.escape(name).replace('\\', '\\\\') for name in sorted(OPTIONAL_LIBRARIES))
     stamp = date.strftime('%a %b %d %Y')
@@ -499,7 +504,7 @@ Vendor: Ardia
 Packager: {DEB_MAINTAINER}
 BuildArch: x86_64
 AutoReqProv: yes
-{chr(10).join(f'Requires: {name}' for name in (*RPM_REQUIRES, *plugin_sandbox_packages(pathlib.Path(tree) / 'usr/lib/ardia')))}
+{chr(10).join(f'Requires: {name}' for name in (*RPM_REQUIRES, *rpm_gpu_requires(sonames), *plugin_sandbox_packages(pathlib.Path(tree) / 'usr/lib/ardia')))}
 {chr(10).join(f'Recommends: {name}' for name in RPM_RECOMMENDS)}
 Provides: webclient
 

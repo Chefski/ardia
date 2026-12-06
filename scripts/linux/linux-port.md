@@ -851,7 +851,8 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
   - `Requires` comes from rpm's own generator over the ELF files and scripts, minus every library `lib/ardia`
     bundles (`__requires_exclude`, built from the tree's `*.so*` names) and the Qt shims' libraries
     (`__requires_exclude_from`); it provides none of its bundled libraries. It adds what Chromium loads at run time
-    (GTK 3, libsecret, `libEGL.so.1` and `libGL.so.1` by soname, Liberation fonts, xdg-utils, ca-certificates), `curl` or
+    (GTK 3, libsecret, `libEGL.so.1` and `libGL.so.1` by soname, `libvulkan.so.1` when `lib/ardia` doesn't bundle the
+    loader, Liberation fonts, xdg-utils, ca-certificates), `curl` or
     `curl-minimal` for the CLI installer and `openssl`, and recommends polkit, `/usr/bin/pkexec`, and the Mesa GL and
     Vulkan drivers as `(Mesa-dri or mesa-dri-drivers)` and `(libvulkan_lvp or mesa-vulkan-drivers)`, openSUSE's names
     first since `rpm-install-test.sh` hands zypper the first alternative. No build-id links, debuginfo or brp scripts, so the

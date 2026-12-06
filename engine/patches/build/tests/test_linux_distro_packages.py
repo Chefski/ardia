@@ -170,6 +170,9 @@ class RpmTests(unittest.TestCase):
             self.assertIn(f'Requires: {name}\n', spec)
         for name in ('/usr/bin/pkexec', '(Mesa-dri or mesa-dri-drivers)', '(libvulkan_lvp or mesa-vulkan-drivers)'):
             self.assertIn(f'Recommends: {name}\n', spec)
+        self.assertNotIn('Requires: libvulkan.so.1()(64bit)\n', spec)
+        unbundled = formats.rpm_spec('0.2.47-nightly.3', ['libEGL.so'], pathlib.Path('/tmp/tree'), self.DATE)
+        self.assertIn('Requires: libvulkan.so.1()(64bit)\n', unbundled)
         files = spec[spec.index('%files'):spec.index('%changelog')]
         for owned in ('/usr/lib/ardia\n', '/usr/bin/ardia\n', '%dir /usr/share/polkit-1/actions\n', '/usr/share/licenses/ardia\n',
                       '/usr/share/applications/ardia.desktop\n', '/usr/share/applications/ardia-little.desktop\n',
