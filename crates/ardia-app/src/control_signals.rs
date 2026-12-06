@@ -234,15 +234,18 @@ mod platform {
         }
     }
 
+    #[link(name = "AppKit", kind = "framework")]
+    unsafe extern "C" {
+        static NSApp: *mut AnyObject;
+    }
+
     fn app_active() -> bool {
-        unsafe {
-            let app: Option<Retained<AnyObject>> =
-                msg_send![class!(NSApplication), sharedApplication];
-            app.is_some_and(|app| {
-                let active: Bool = msg_send![&*app, isActive];
-                active.as_bool()
-            })
+        let app = unsafe { NSApp };
+        if app.is_null() {
+            return false;
         }
+        let active: Bool = unsafe { msg_send![app, isActive] };
+        active.as_bool()
     }
 
     fn add_observer(center: &AnyObject, name: &str, run: impl Fn() + 'static) {

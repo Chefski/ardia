@@ -268,13 +268,22 @@ impl Browser {
     }
 
     pub fn click(&self, cx: &mut TestAppContext, selector: &'static str) {
+        self.click_with(cx, selector, gpui::Modifiers::none());
+    }
+
+    pub fn click_with(
+        &self,
+        cx: &mut TestAppContext,
+        selector: &'static str,
+        modifiers: gpui::Modifiers,
+    ) {
         cx.executor().advance_clock(CLICK_REACH);
         self.redraw(cx);
         let bounds = self
             .bounds(cx, selector)
             .unwrap_or_else(|| panic!("{selector} is on screen"));
         let mut visual = VisualTestContext::from_window(self.handle.into(), cx);
-        visual.simulate_click(bounds.center(), gpui::Modifiers::none());
+        visual.simulate_click(bounds.center(), modifiers);
         visual.run_until_parked();
     }
 

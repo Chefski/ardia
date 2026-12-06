@@ -452,3 +452,173 @@ fn large_history_page_renders_selects_and_navigates_with_items_with_revision(
     }
     assert!(browser.bounds(cx, "history-list").is_some());
 }
+
+fn six_pages(browser: &Browser, cx: &mut TestAppContext) -> Vec<String> {
+    let now = ardia_state::store::now_ms();
+    let entries: Vec<ardia_state::history::HistoryEntry> = (0..6)
+        .map(|i| ardia_state::history::HistoryEntry {
+            url: format!("https://page{i}.example/"),
+            title: format!("{} Page {i}", if i % 2 == 0 { "Rust" } else { "Docs" }),
+            favicon: None,
+            visits: 1,
+            last_visit: now - (i as i64) * 60_000,
+            visit_times: vec![now - (i as i64) * 60_000],
+        })
+        .collect();
+    let urls = entries.iter().map(|entry| entry.url.clone()).collect();
+    browser.act(
+        cx,
+        Action::ReplaceHistory {
+            profile: profile(browser),
+            entries,
+        },
+    );
+    open_history(browser, cx);
+    urls
+}
+
+fn delete_selected(browser: &Browser, cx: &mut TestAppContext) -> Vec<String> {
+    browser.host.set_confirm_answer(true);
+    browser.click(cx, "history-delete-selection");
+    let left = history_urls(browser);
+    let mut removed: Vec<String> = (0..6)
+        .map(|i| format!("https://page{i}.example/"))
+        .filter(|url| !left.contains(url))
+        .collect();
+    removed.sort();
+    removed
+}
+
+fn pages(list: &[usize], urls: &[String]) -> Vec<String> {
+    let mut picked: Vec<String> = list.iter().map(|at| urls[*at].clone()).collect();
+    picked.sort();
+    picked
+}
+
+#[gpui::test]
+fn shift_clicking_a_checkbox_selects_the_range_down_from_the_anchor(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let urls = six_pages(&browser, cx);
+    hover(&browser, cx, "history-link-1");
+    browser.click(cx, "history-check-1");
+    browser.click_with(cx, "history-check-4", Modifiers::shift());
+    assert_eq!(delete_selected(&browser, cx), pages(&[1, 2, 3, 4], &urls));
+}
+
+#[gpui::test]
+fn shift_clicking_upward_selects_the_range_and_a_second_shift_click_shrinks_it(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let urls = six_pages(&browser, cx);
+    hover(&browser, cx, "history-link-4");
+    browser.click(cx, "history-check-4");
+    browser.click_with(cx, "history-check-0", Modifiers::shift());
+    browser.click_with(cx, "history-check-2", Modifiers::shift());
+    assert_eq!(delete_selected(&browser, cx), pages(&[2, 3, 4], &urls));
+}
+
+#[gpui::test]
+fn shift_clicking_a_title_while_selecting_extends_the_range(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let urls = six_pages(&browser, cx);
+    hover(&browser, cx, "history-link-2");
+    browser.click(cx, "history-check-2");
+    browser.click_with(cx, "history-link-0", Modifiers::shift());
+    browser.click_with(cx, "history-link-5", Modifiers::shift());
+    assert!(
+        !browser
+            .host
+            .calls()
+            .iter()
+            .any(|call| matches!(call, HostCall::Navigate { .. })),
+        "a click while selecting selects instead of opening"
+    );
+    assert_eq!(delete_selected(&browser, cx), pages(&[2, 3, 4, 5], &urls));
+}
+
+#[gpui::test]
+fn command_click_toggles_one_row_and_moves_the_anchor(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let urls = six_pages(&browser, cx);
+    hover(&browser, cx, "history-link-0");
+    browser.click(cx, "history-check-0");
+    browser.click_with(cx, "history-check-2", Modifiers::shift());
+    browser.click_with(cx, "history-link-1", Modifiers::command());
+    browser.click_with(cx, "history-check-4", Modifiers::command());
+    browser.click_with(cx, "history-check-5", Modifiers::shift());
+    assert_eq!(delete_selected(&browser, cx), pages(&[0, 2, 4, 5], &urls));
+}
+
+#[gpui::test]
+fn cancel_forgets_the_anchor_so_the_next_shift_click_selects_one_row(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let urls = six_pages(&browser, cx);
+    hover(&browser, cx, "history-link-0");
+    browser.click(cx, "history-check-0");
+    browser.click(cx, "history-cancel-selection");
+    hover(&browser, cx, "history-link-3");
+    browser.click_with(cx, "history-check-3", Modifiers::shift());
+    assert_eq!(delete_selected(&browser, cx), pages(&[3], &urls));
+}
+
+#[gpui::test]
+fn escape_forgets_the_anchor_so_the_next_shift_click_selects_one_row(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let urls = six_pages(&browser, cx);
+    hover(&browser, cx, "history-link-1");
+    browser.click(cx, "history-check-1");
+    browser.keys(cx, "escape");
+    assert!(browser.bounds(cx, "history-delete-selection").is_none());
+    hover(&browser, cx, "history-link-4");
+    browser.click_with(cx, "history-check-4", Modifiers::shift());
+    assert_eq!(delete_selected(&browser, cx), pages(&[4], &urls));
+}
+
+#[gpui::test]
+fn deleting_a_range_forgets_the_anchor(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let urls = six_pages(&browser, cx);
+    hover(&browser, cx, "history-link-0");
+    browser.click(cx, "history-check-0");
+    browser.click_with(cx, "history-check-1", Modifiers::shift());
+    assert_eq!(delete_selected(&browser, cx), pages(&[0, 1], &urls));
+    hover(&browser, cx, "history-link-2");
+    browser.click_with(cx, "history-check-2", Modifiers::shift());
+    assert_eq!(delete_selected(&browser, cx), pages(&[0, 1, 4], &urls));
+}
+
+#[gpui::test]
+fn a_new_search_forgets_the_anchor_but_keeps_visible_checked_rows(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let urls = six_pages(&browser, cx);
+    hover(&browser, cx, "history-link-0");
+    browser.click(cx, "history-check-0");
+    browser.keys(cx, "cmd-y");
+    browser.redraw(cx);
+    browser.typed(cx, "rust");
+    browser.redraw(cx);
+    browser.click_with(cx, "history-check-2", Modifiers::shift());
+    assert_eq!(delete_selected(&browser, cx), pages(&[0, 4], &urls));
+}
+
+#[gpui::test]
+fn the_delete_key_removes_a_shift_clicked_range_instead_of_editing_the_search(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let urls = six_pages(&browser, cx);
+    hover(&browser, cx, "history-link-3");
+    browser.click(cx, "history-check-3");
+    browser.click_with(cx, "history-check-5", Modifiers::shift());
+    browser.host.set_confirm_answer(true);
+    browser.keys(cx, "backspace");
+    let left = history_urls(&browser);
+    let mut removed: Vec<String> = urls
+        .iter()
+        .filter(|url| !left.contains(url))
+        .cloned()
+        .collect();
+    removed.sort();
+    assert_eq!(removed, pages(&[3, 4, 5], &urls));
+}

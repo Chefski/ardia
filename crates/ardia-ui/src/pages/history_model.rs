@@ -558,14 +558,35 @@ pub fn without_rows<S: AsRef<str>>(s: &RowSelection, urls: &[S]) -> RowSelection
         return s.clone();
     }
     let removed: HashSet<&str> = urls.iter().map(AsRef::as_ref).collect();
+    let selected: BTreeSet<String> = s
+        .selected
+        .iter()
+        .filter(|url| !removed.contains(url.as_str()))
+        .cloned()
+        .collect();
+    let anchor = s
+        .anchor
+        .clone()
+        .filter(|url| !selected.is_empty() && !removed.contains(url.as_str()));
     RowSelection {
-        selected: s
-            .selected
-            .iter()
-            .filter(|url| !removed.contains(url.as_str()))
-            .cloned()
-            .collect(),
-        ..s.clone()
+        selected,
+        anchor,
+        cursor: s.cursor.clone(),
+    }
+}
+
+pub fn cleared(s: &RowSelection) -> RowSelection {
+    RowSelection {
+        selected: BTreeSet::new(),
+        anchor: None,
+        cursor: s.cursor.clone(),
+    }
+}
+
+pub fn searched_rows<S: AsRef<str>>(urls: &[S], s: &RowSelection) -> RowSelection {
+    RowSelection {
+        anchor: None,
+        ..shown_rows(urls, s)
     }
 }
 
@@ -744,6 +765,54 @@ mod tests {
         assert_eq!(s.cursor, None);
         let s = without_rows(&s, &urls(&["a"]));
         assert_eq!(s.selected, urls(&["c"]).into_iter().collect());
+    }
+
+    #[test]
+    fn shift_ranges_grow_shrink_and_flip_around_the_anchor() {
+        let all = urls(&["a", "b", "c", "d", "e", "f"]);
+        let set = |list: &[&str]| -> BTreeSet<String> { urls(list).into_iter().collect() };
+        let s = toggled_row(&all, &RowSelection::default(), "d", false);
+        let s = toggled_row(&all, &s, "a", true);
+        assert_eq!(s.selected, set(&["a", "b", "c", "d"]));
+        assert_eq!(s.anchor.as_deref(), Some("d"));
+        let s = toggled_row(&all, &s, "c", true);
+        assert_eq!(s.selected, set(&["c", "d"]));
+        let s = toggled_row(&all, &s, "f", true);
+        assert_eq!(s.selected, set(&["d", "e", "f"]));
+        assert_eq!(s.anchor.as_deref(), Some("d"));
+        let s = toggled_row(&all, &s, "b", false);
+        assert_eq!(s.anchor.as_deref(), Some("b"));
+        let s = toggled_row(&all, &s, "a", true);
+        assert_eq!(s.selected, set(&["a", "b", "d", "e", "f"]));
+    }
+
+    #[test]
+    fn clearing_or_searching_forgets_the_anchor() {
+        let all = urls(&["a", "b", "c", "d"]);
+        let set = |list: &[&str]| -> BTreeSet<String> { urls(list).into_iter().collect() };
+        let s = toggled_row(&all, &RowSelection::default(), "a", false);
+        let s = cleared(&s);
+        assert!(s.selected.is_empty());
+        assert_eq!(s.anchor, None);
+        assert_eq!(s.cursor.as_deref(), Some("a"));
+        let s = toggled_row(&all, &s, "c", true);
+        assert_eq!(s.selected, set(&["c"]));
+
+        let s = toggled_row(&all, &RowSelection::default(), "a", false);
+        let s = searched_rows(&urls(&["a", "c", "d"]), &s);
+        assert_eq!(s.selected, set(&["a"]));
+        assert_eq!(s.anchor, None);
+        let s = toggled_row(&urls(&["a", "c", "d"]), &s, "d", true);
+        assert_eq!(s.selected, set(&["a", "d"]));
+
+        let s = toggled_row(&all, &RowSelection::default(), "b", false);
+        let s = toggled_row(&all, &s, "c", true);
+        let s = without_rows(&s, &urls(&["b"]));
+        assert_eq!(s.selected, set(&["c"]));
+        assert_eq!(s.anchor, None);
+        let s = without_rows(&toggled_row(&all, &s, "d", false), &urls(&["c", "d"]));
+        assert!(s.selected.is_empty());
+        assert_eq!(s.anchor, None);
     }
 
     #[test]
