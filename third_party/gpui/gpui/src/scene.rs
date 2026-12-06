@@ -489,7 +489,7 @@ impl Scene {
         if !self.open_groups.is_empty() {
             let visible = region.visible_bounds();
             let frost = group_frost.as_ref().or(fallback.as_ref());
-            let beneath = if self.backs_glass_in_open_group(visible) {
+            let beneath = if self.backs_glass_in_open_group(&region) {
                 None
             } else {
                 self.frost_over_group_paint(&underlay::GlassShape::of(&region), frost)

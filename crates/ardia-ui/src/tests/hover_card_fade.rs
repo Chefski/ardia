@@ -332,15 +332,21 @@ fn the_hover_cards_tiles_stay_native_glass_on_the_card_through_the_whole_fade(
         fading_in.len() >= 3,
         "the fade in spans several frames: {fading_in:?}"
     );
-    let mut last_shown = 0.0;
+    let mut last_shown = vec![0.0; tiles];
     for glass in &fading_in {
         assert_backed_native_tiles(glass, &rest, "fade in");
-        let shown = glass.shown[0];
-        assert!(
-            shown > 0.0 && shown < 1.0 && shown >= last_shown,
-            "fade in: the native tiles brighten with the card: {fading_in:?}"
+        assert_eq!(
+            glass.shown.len(),
+            tiles,
+            "fade in: every tile is lifted: {glass:?}"
         );
-        last_shown = shown;
+        for (shown, last) in glass.shown.iter().zip(&last_shown) {
+            assert!(
+                *shown > 0.0 && *shown < 1.0 && shown >= last,
+                "fade in: every native tile brightens with the card: {fading_in:?}"
+            );
+        }
+        last_shown = glass.shown.clone();
     }
 
     let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
@@ -354,8 +360,6 @@ fn the_hover_cards_tiles_stay_native_glass_on_the_card_through_the_whole_fade(
     let mut leaving = false;
     let mut waited = 0;
     loop {
-        step(cx, &browser, 15);
-        waited += 15;
         let glass = card_glass(&browser, cx, card);
         match glass.group_alpha {
             Some(alpha) => {
@@ -367,17 +371,25 @@ fn the_hover_cards_tiles_stay_native_glass_on_the_card_through_the_whole_fade(
             None if leaving => break,
             None => {}
         }
+        step(cx, &browser, 15);
+        waited += 15;
         assert!(waited < 1500, "the card leaves once the pointer is gone");
     }
-    let mut last_shown = 1.0;
+    let mut last_shown = vec![1.0; tiles];
     for glass in &fading_out {
         assert_backed_native_tiles(glass, &rest, "fade out");
-        let shown = glass.shown[0];
-        assert!(
-            shown > 0.0 && shown <= last_shown,
-            "fade out: the native tiles dim with the card: {fading_out:?}"
+        assert_eq!(
+            glass.shown.len(),
+            tiles,
+            "fade out: every tile is lifted: {glass:?}"
         );
-        last_shown = shown;
+        for (shown, last) in glass.shown.iter().zip(&last_shown) {
+            assert!(
+                *shown > 0.0 && shown <= last,
+                "fade out: every native tile dims with the card: {fading_out:?}"
+            );
+        }
+        last_shown = glass.shown.clone();
     }
     assert!(
         fading_out.len() >= 2,

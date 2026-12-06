@@ -72,8 +72,10 @@ impl Scene {
     pub(super) fn uniform_paint_beneath(
         &self,
         below: DrawOrder,
-        visible: Bounds<ScaledPixels>,
+        glass: &LiquidGlassRegion,
     ) -> Option<(Rgba, Bounds<ScaledPixels>)> {
+        let visible = glass.visible_bounds();
+        let outline = glass_outline(glass);
         let (color, shown, base, base_index) = self.solid_paint_beneath(below, visible)?;
         let base_quad = &self.quads[base_index];
         let piece_of_base = |quad: &Quad| {
@@ -86,7 +88,7 @@ impl Scene {
         };
         let reaches =
             |order: DrawOrder, bounds: Bounds<ScaledPixels>| order >= base && within(order, bounds);
-        let quads_uniform = self
+        let mut over_base = self
             .quads
             .iter()
             .enumerate()
@@ -95,19 +97,37 @@ impl Scene {
                     && (quad.order > base || (quad.order == base && *index >= base_index))
                     && within(quad.order, clipped(quad.bounds, quad.content_mask.bounds))
             })
-            .all(|(_, quad)| {
-                border_clear_of(quad, visible)
-                    && (piece_of_base(quad) || fills_uniformly(quad, visible))
-            });
+            .collect::<Vec<_>>();
+        over_base.sort_by_key(|(index, quad)| (quad.order, *index));
+        let mut painted_over = false;
+        let quads_uniform = over_base.into_iter().all(|(_, quad)| {
+            if !border_clear_of(quad, visible) {
+                return false;
+            }
+            if piece_of_base(quad) {
+                return !painted_over;
+            }
+            painted_over = true;
+            fills_uniformly(quad, visible)
+        });
         let shadows = self.shadows.iter().any(|shadow| {
             !shadow.color.is_transparent()
-                && !paints_only_a_tail(shadow)
                 && shadow.order > base
                 && within(
                     shadow.order,
                     clipped(shadow.bounds, shadow.content_mask.bounds),
                 )
+                && !knockout_hides(shadow, &outline)
+                && !self.casts_from_native_glass(shadow)
         });
+        let natives = self.native_views.iter().any(|view| {
+            view.order >= base
+                && view.order < below
+                && clipped(view.bounds, view.content_mask.bounds).intersects(&visible)
+        }) || self
+            .native_holes
+            .iter()
+            .any(|(order, hole)| *order >= base && *order <= below && hole.intersects(&visible));
         let paths = self.paths.iter().any(|path| {
             !path.paint.color.is_transparent()
                 && reaches(
@@ -161,6 +181,7 @@ impl Scene {
         });
         (quads_uniform
             && !(shadows
+                || natives
                 || paths
                 || underlines
                 || monochrome
@@ -396,6 +417,20 @@ impl Scene {
 }
 
 impl Scene {
+    fn casts_from_native_glass(&self, shadow: &Shadow) -> bool {
+        shadow.knocked_out_box().is_some_and(|knockout| {
+            let quantum = knockout_quantum().0;
+            let near = |a: ScaledPixels, b: ScaledPixels| (a.0 - b.0).abs() <= quantum;
+            self.liquid_glass_regions.iter().any(|glass| {
+                glass.triangle.is_none()
+                    && near(glass.bounds.left(), knockout.left())
+                    && near(glass.bounds.top(), knockout.top())
+                    && near(glass.bounds.right(), knockout.right())
+                    && near(glass.bounds.bottom(), knockout.bottom())
+            })
+        })
+    }
+
     pub(super) fn paints_within(&self, visible: Bounds<ScaledPixels>) -> bool {
         let shows = |bounds: Bounds<ScaledPixels>, mask: Bounds<ScaledPixels>| {
             clipped(bounds, mask).intersects(&visible)
@@ -1300,6 +1335,87 @@ fn paints_only_a_tail(shadow: &Shadow) -> bool {
 
 fn clipped(bounds: Bounds<ScaledPixels>, mask: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {
     bounds.intersect(&mask)
+}
+
+fn knockout_quantum() -> ScaledPixels {
+    ScaledPixels(1. / super::SHADOW_KNOCKOUT_UNITS_PER_PIXEL)
+}
+
+fn knockout_hides(shadow: &Shadow, outline: &[Point<ScaledPixels>]) -> bool {
+    shadow.knocked_out_box().is_some_and(|knockout| {
+        let knockout = knockout.dilate(knockout_quantum());
+        outline
+            .iter()
+            .all(|at| inside_rounded(knockout, shadow.shape_corner_radii, *at))
+    })
+}
+
+fn inside_rounded(
+    shape: Bounds<ScaledPixels>,
+    radii: Corners<ScaledPixels>,
+    at: Point<ScaledPixels>,
+) -> bool {
+    at.x >= shape.left()
+        && at.x <= shape.right()
+        && at.y >= shape.top()
+        && at.y <= shape.bottom()
+        && rounded_contains_point(shape, radii, at)
+}
+
+fn glass_outline(glass: &LiquidGlassRegion) -> Vec<Point<ScaledPixels>> {
+    let visible = glass.visible_bounds();
+    let bounds = glass.bounds;
+    let radius = if glass.triangle.is_some() {
+        0.
+    } else {
+        glass
+            .corner_radius
+            .0
+            .clamp(0., bounds.size.width.0.min(bounds.size.height.0) / 2.)
+    };
+    let radii = Corners::all(ScaledPixels(radius));
+    let clamp = |x: f32, y: f32| {
+        point(
+            ScaledPixels(x.clamp(visible.left().0, visible.right().0)),
+            ScaledPixels(y.clamp(visible.top().0, visible.bottom().0)),
+        )
+    };
+    let corners = [
+        (bounds.left().0 + radius, bounds.top().0 + radius, -1., -1.),
+        (bounds.right().0 - radius, bounds.top().0 + radius, 1., -1.),
+        (
+            bounds.right().0 - radius,
+            bounds.bottom().0 - radius,
+            1.,
+            1.,
+        ),
+        (
+            bounds.left().0 + radius,
+            bounds.bottom().0 - radius,
+            -1.,
+            1.,
+        ),
+    ];
+    let arcs = corners.into_iter().flat_map(|(x, y, toward_x, toward_y)| {
+        (0..=8).map(move |step| {
+            let angle = std::f32::consts::FRAC_PI_2 * step as f32 / 8.;
+            (
+                x + toward_x * radius * angle.cos(),
+                y + toward_y * radius * angle.sin(),
+            )
+        })
+    });
+    let shown_corners = [
+        visible.origin,
+        point(visible.right(), visible.top()),
+        point(visible.right(), visible.bottom()),
+        point(visible.left(), visible.bottom()),
+    ]
+    .into_iter()
+    .filter(|at| inside_rounded(bounds, radii, *at));
+    arcs.map(|(x, y)| clamp(x, y))
+        .chain(shown_corners)
+        .collect()
 }
 
 fn fills_uniformly(quad: &Quad, visible: Bounds<ScaledPixels>) -> bool {
