@@ -257,6 +257,20 @@ pub fn prepare_detail(
     }
 }
 
+pub(crate) fn drop_search(
+    view: &mut SettingsWindowView,
+    cx: &mut Context<SettingsWindowView>,
+) -> bool {
+    if view.sub.query.is_empty() {
+        return false;
+    }
+    if let Some(search) = &view.sub.search {
+        search.update(cx, |input, cx| input.set_text("", false, cx));
+    }
+    view.sub.query.clear();
+    true
+}
+
 pub fn open_detail(
     view: &mut SettingsWindowView,
     detail: Option<Detail>,
