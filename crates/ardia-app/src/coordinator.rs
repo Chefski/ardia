@@ -2542,7 +2542,13 @@ impl AppCoordinator {
         opened: &crate::links::BatchOpened,
     ) {
         let state = self.store.snapshot();
-        let Some(plan) = crate::links::revalidated(&state, plan) else {
+        let private_window = match &plan {
+            LinkPlan::NewTab {
+                window, profile, ..
+            } if profile.is_incognito() => Some(window.clone()),
+            _ => None,
+        };
+        let Some(plan) = crate::links::revalidated(&state, plan, opened) else {
             log::info!("dropped a link for a private window whose profile is gone");
             return;
         };
@@ -2570,6 +2576,9 @@ impl AppCoordinator {
                     },
                 });
                 let tab = outcome.and_then(|o| o.tab);
+                if tab.is_some() && private_window.is_some() {
+                    ardia_telemetry::counts::count("external_links_front_incognito");
+                }
                 if let Some(tab) = tab.as_ref()
                     && group.is_none()
                     && !self.store.snapshot().in_pinned_container(tab.as_str())
@@ -2604,6 +2613,23 @@ impl AppCoordinator {
                         && let Some(tab) = outcome.tab.as_ref()
                     {
                         opened.remember(window.clone(), profile, tab.clone());
+                    }
+                    if kind == WindowKind::Incognito
+                        && let Some(closed) = private_window
+                        && let Some(window) = outcome.window.as_ref()
+                        && let Some(tab) = outcome.tab.as_ref()
+                    {
+                        ardia_telemetry::counts::count("external_links_front_incognito");
+                        opened.replaced(closed, window.clone());
+                        if let Some(private) = self
+                            .store
+                            .snapshot()
+                            .windows
+                            .get(window)
+                            .map(|w| w.profile_id.clone())
+                        {
+                            opened.remember(window.clone(), private, tab.clone());
+                        }
                     }
                     if kind == WindowKind::LittleArdia
                         && let Some(window) = outcome.window

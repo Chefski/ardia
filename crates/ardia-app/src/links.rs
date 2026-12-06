@@ -32,21 +32,34 @@ impl Batch {
     };
 }
 
+#[derive(Default)]
+struct OpenedInBatch {
+    last: std::collections::HashMap<(WindowId, ProfileId), TabId>,
+    replacements: std::collections::HashMap<WindowId, WindowId>,
+}
+
 #[derive(Clone, Default)]
-pub struct BatchOpened(
-    std::sync::Arc<parking_lot::Mutex<std::collections::HashMap<(WindowId, ProfileId), TabId>>>,
-);
+pub struct BatchOpened(std::sync::Arc<parking_lot::Mutex<OpenedInBatch>>);
 
 impl BatchOpened {
     pub fn last(&self, window: &WindowId, profile: &ProfileId) -> Option<TabId> {
         self.0
             .lock()
+            .last
             .get(&(window.clone(), profile.clone()))
             .cloned()
     }
 
     pub fn remember(&self, window: WindowId, profile: ProfileId, tab: TabId) {
-        self.0.lock().insert((window, profile), tab);
+        self.0.lock().last.insert((window, profile), tab);
+    }
+
+    pub fn replaced(&self, closed: WindowId, by: WindowId) {
+        self.0.lock().replacements.insert(closed, by);
+    }
+
+    pub fn replacement(&self, closed: &WindowId) -> Option<WindowId> {
+        self.0.lock().replacements.get(closed).cloned()
     }
 }
 
@@ -105,6 +118,11 @@ pub fn front_incognito(state: &BrowserState) -> Option<FrontIncognito> {
         })
 }
 
+fn is_web_link(url: &str) -> bool {
+    let head = url.get(..8).unwrap_or(url).to_ascii_lowercase();
+    head.starts_with("http://") || head.starts_with("https://")
+}
+
 pub fn plan_link(
     state: &BrowserState,
     url: &str,
@@ -117,8 +135,10 @@ pub fn plan_link(
         decision.by,
         Some(ardia_state::air_traffic::RoutedBy::Rule(_))
     );
-    if !by_rule && let Some(private) = front_incognito {
-        ardia_telemetry::counts::count("external_links_front_incognito");
+    if !by_rule
+        && is_web_link(url)
+        && let Some(private) = front_incognito
+    {
         return LinkPlan::NewTab {
             window: private.window.clone(),
             profile: private.profile.clone(),
@@ -192,7 +212,7 @@ pub fn plan_link(
     }
 }
 
-pub fn revalidated(state: &BrowserState, plan: LinkPlan) -> Option<LinkPlan> {
+pub fn revalidated(state: &BrowserState, plan: LinkPlan, opened: &BatchOpened) -> Option<LinkPlan> {
     let known = |profile: ProfileId| {
         if state.profile(profile.as_str()).is_some() {
             profile
@@ -216,13 +236,26 @@ pub fn revalidated(state: &BrowserState, plan: LinkPlan) -> Option<LinkPlan> {
                 });
             }
             let original = profile.incognito_original();
-            state
-                .profiles
-                .contains_key(&original)
-                .then_some(LinkPlan::NewWindow {
+            if !state.profiles.contains_key(&original) {
+                return None;
+            }
+            let replacement = opened
+                .replacement(&window)
+                .and_then(|id| state.windows.get(&id))
+                .filter(|w| {
+                    w.kind == WindowKind::Incognito && w.profile_id.incognito_original() == original
+                });
+            Some(match replacement {
+                Some(w) => LinkPlan::NewTab {
+                    window: w.id.clone(),
+                    profile: w.profile_id.clone(),
+                    group: None,
+                },
+                None => LinkPlan::NewWindow {
                     kind: WindowKind::Incognito,
                     profile: original,
-                })
+                },
+            })
         }
         LinkPlan::NewTab {
             window,
@@ -414,6 +447,10 @@ mod tests {
 
     fn plan_link(state: &BrowserState, url: &str, source: &LinkSource, batch: Batch) -> LinkPlan {
         super::plan_link(state, url, source, batch, front_incognito(state).as_ref())
+    }
+
+    fn revalidated(state: &BrowserState, plan: LinkPlan) -> Option<LinkPlan> {
+        super::revalidated(state, plan, &BatchOpened::default())
     }
 
     fn links_in_main_window(state: &mut BrowserState) {
@@ -806,14 +843,78 @@ mod tests {
             }
         );
         assert_eq!(revalidated(&s, plan.clone()), Some(plan.clone()));
-        act(&mut s, Action::CloseWindow { window: private });
+        act(
+            &mut s,
+            Action::CloseWindow {
+                window: private.clone(),
+            },
+        );
         assert_eq!(
-            revalidated(&s, plan),
+            revalidated(&s, plan.clone()),
             Some(LinkPlan::NewWindow {
                 kind: WindowKind::Incognito,
                 profile: private_profile.incognito_original()
             })
         );
+        let (replacement, replacement_profile) = open_window(&mut s, WindowKind::Incognito);
+        let opened = BatchOpened::default();
+        opened.replaced(private, replacement.clone());
+        assert_eq!(
+            super::revalidated(&s, plan.clone(), &opened),
+            Some(LinkPlan::NewTab {
+                window: replacement.clone(),
+                profile: replacement_profile,
+                group: None
+            }),
+            "the rest of a batch joins the Incognito window that took over"
+        );
+        act(
+            &mut s,
+            Action::CloseWindow {
+                window: replacement,
+            },
+        );
+        assert_eq!(
+            super::revalidated(&s, plan, &opened),
+            Some(LinkPlan::NewWindow {
+                kind: WindowKind::Incognito,
+                profile: private_profile.incognito_original()
+            })
+        );
+    }
+
+    #[test]
+    fn only_web_links_follow_the_front_incognito_window() {
+        let mut s = state();
+        links_in_main_window(&mut s);
+        let (main, _) = open_window(&mut s, WindowKind::Main);
+        let (private, private_profile) = open_window(&mut s, WindowKind::Incognito);
+        for web in [
+            "https://a.example/",
+            "http://a.example/",
+            "HTTPS://A.EXAMPLE/",
+        ] {
+            assert_eq!(
+                plan_link(&s, web, &LinkSource::default(), Batch::SINGLE),
+                LinkPlan::NewTab {
+                    window: private.clone(),
+                    profile: private_profile.clone(),
+                    group: None
+                },
+                "{web}"
+            );
+        }
+        for other in ["file:///tmp/page.html", "ardia://history", "about:blank"] {
+            assert_eq!(
+                plan_link(&s, other, &LinkSource::default(), Batch::SINGLE),
+                LinkPlan::NewTab {
+                    window: main.clone(),
+                    profile: ProfileId::default_profile(),
+                    group: None
+                },
+                "{other}"
+            );
+        }
     }
 
     #[test]

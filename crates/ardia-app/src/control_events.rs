@@ -2466,6 +2466,84 @@ mod tests {
     }
 
     #[test]
+    fn a_batch_waiting_on_a_hook_shares_one_new_incognito_window_after_its_window_closes() {
+        use ardia_state::actions::Action;
+        use ardia_state::windows::WindowKind;
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let hooks = json!({"hooks": [
+            {"name": "Ask", "on": "tab.opening", "match": ["*://ask.test/*"], "run": ["/bin/cat"]}
+        ]});
+        let connection = 4_122_013;
+        let (app, buffer, data) = hooked_app("private-batch", &hooks, connection);
+        let private = app
+            .dispatch_action(Action::OpenWindow {
+                kind: WindowKind::Incognito,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .expect("private window")
+            .window
+            .expect("window id");
+        app.queue_urls(
+            [
+                "https://ask.test/first",
+                "https://free.test/second",
+                "https://free.test/third",
+            ]
+            .map(str::to_owned),
+        );
+        let lines = wait_for(&buffer, &app, |l| {
+            l.iter().any(|v| v.get("decide").is_some())
+        });
+        let decide = lines
+            .iter()
+            .find(|v| v.get("decide").is_some())
+            .cloned()
+            .expect("asked");
+        app.dispatch_action(Action::CloseWindow {
+            window: private.clone(),
+        })
+        .expect("closed");
+        for _ in 0..8 {
+            if app.pump().rounds == 0 {
+                break;
+            }
+        }
+        crate::control_decide::answer(
+            connection,
+            &json!({"decide": decide["decide"], "answer": {}}),
+        )
+        .expect("answered");
+        let _ = wait_for(&buffer, &app, |_| false);
+        let state = app.store().snapshot();
+        let private_windows: Vec<_> = state
+            .windows
+            .values()
+            .filter(|w| w.kind == WindowKind::Incognito)
+            .collect();
+        assert_eq!(private_windows.len(), 1, "one Incognito window takes over");
+        let replacement = private_windows[0];
+        assert_ne!(replacement.id, private);
+        let urls: Vec<&str> = replacement
+            .tab_ids
+            .iter()
+            .map(|t| state.tabs[t].url.as_str())
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                "https://ask.test/first",
+                "https://free.test/second",
+                "https://free.test/third"
+            ]
+        );
+        assert_eq!(little_ardia_windows(&app), 0);
+        assert_eq!(opened_urls(&app).len(), 3, "{:?}", opened_urls(&app));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
     fn a_link_waiting_on_tab_opening_stays_incognito_after_its_window_closes() {
         a_link_waiting_on_a_hook_stays_incognito_after_its_window_closes(
             "tab.opening",
