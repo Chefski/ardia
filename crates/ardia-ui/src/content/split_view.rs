@@ -278,6 +278,7 @@ pub enum PaneDropSide {
     Top,
     Bottom,
     Center,
+    Replace,
 }
 
 impl PaneDropSide {
@@ -294,6 +295,18 @@ impl PaneDropSide {
         PaneDropSide::Bottom,
         PaneDropSide::Center,
     ];
+    pub const EDGES_OR_REPLACE: [PaneDropSide; 5] = [
+        PaneDropSide::Left,
+        PaneDropSide::Right,
+        PaneDropSide::Top,
+        PaneDropSide::Bottom,
+        PaneDropSide::Replace,
+    ];
+    pub const REPLACE: [PaneDropSide; 1] = [PaneDropSide::Replace];
+
+    pub fn fills_pane(self) -> bool {
+        matches!(self, PaneDropSide::Center | PaneDropSide::Replace)
+    }
 
     pub fn vertical(self) -> bool {
         matches!(self, PaneDropSide::Top | PaneDropSide::Bottom)
@@ -311,6 +324,7 @@ impl PaneDropSide {
             PaneDropSide::Bottom => Icon::HalfBottom,
             PaneDropSide::Center if stacked => Icon::SwapVertical,
             PaneDropSide::Center => Icon::SwapHorizontal,
+            PaneDropSide::Replace => Icon::ScreenShare,
         }
     }
 
@@ -321,11 +335,13 @@ impl PaneDropSide {
             (PaneDropSide::Top, false) => "Add top split",
             (PaneDropSide::Bottom, false) => "Add bottom split",
             (PaneDropSide::Center, false) => "Swap panes",
+            (PaneDropSide::Replace, false) => "Replace tab",
             (PaneDropSide::Left, true) => "Left",
             (PaneDropSide::Right, true) => "Right",
             (PaneDropSide::Top, true) => "Top",
             (PaneDropSide::Bottom, true) => "Bottom",
             (PaneDropSide::Center, true) => "Swap",
+            (PaneDropSide::Replace, true) => "Replace",
         }
     }
 }
@@ -362,7 +378,7 @@ pub fn pane_side_at(
     held: Option<PaneDropSide>,
 ) -> Option<PaneDropSide> {
     let mut best: Option<(PaneDropSide, f32)> = None;
-    for side in sides.iter().copied().filter(|s| *s != PaneDropSide::Center) {
+    for side in sides.iter().copied().filter(|s| !s.fills_pane()) {
         let depth = match side {
             PaneDropSide::Left => x - pane.x,
             PaneDropSide::Right => pane.right() - x,
@@ -375,7 +391,7 @@ pub fn pane_side_at(
         }
         let slack = match held {
             Some(h) if h == side => -HELD_SLACK,
-            Some(PaneDropSide::Center) => HELD_SLACK,
+            Some(h) if h.fills_pane() => HELD_SLACK,
             _ => 0.0,
         };
         let reach = (depth + slack) / band;
@@ -383,11 +399,8 @@ pub fn pane_side_at(
             best = Some((side, reach));
         }
     }
-    best.map(|(side, _)| side).or_else(|| {
-        sides
-            .contains(&PaneDropSide::Center)
-            .then_some(PaneDropSide::Center)
-    })
+    best.map(|(side, _)| side)
+        .or_else(|| sides.iter().copied().find(|s| s.fills_pane()))
 }
 
 pub fn pane_drop_target(
@@ -414,7 +427,7 @@ pub fn drop_preview_rect(pane: Rect, side: PaneDropSide) -> Rect {
         pane.h - inset * 2.0,
     );
     match side {
-        PaneDropSide::Center => whole,
+        PaneDropSide::Center | PaneDropSide::Replace => whole,
         PaneDropSide::Top | PaneDropSide::Bottom => {
             let h = pane.h / 2.0 - inset * 1.5;
             let y = if side == PaneDropSide::Top {
@@ -532,23 +545,21 @@ pub fn drop_rules(
             candidates: vec![(fallback.clone(), *rect)],
         });
     }
-    let own_pane = panes.len() > 1 && panes.iter().any(|(t, _)| t == dragged);
-    if panes.len() >= ardia_state::splits::MAX_SPLIT_PANES && !own_pane {
-        return None;
-    }
+    let split = panes.len() > 1;
+    let own_pane = split && panes.iter().any(|(t, _)| t == dragged);
+    let full = panes.len() >= ardia_state::splits::MAX_SPLIT_PANES;
     let candidates: Vec<(TabId, Rect)> = panes
         .iter()
         .filter(|(t, _)| t != dragged)
         .cloned()
         .collect();
-    (!candidates.is_empty()).then_some(DropRules {
-        sides: if own_pane {
-            &PaneDropSide::ALL
-        } else {
-            &PaneDropSide::EDGES
-        },
-        candidates,
-    })
+    let sides: &'static [PaneDropSide] = match (own_pane, split, full) {
+        (true, ..) => &PaneDropSide::ALL,
+        (false, true, true) => &PaneDropSide::REPLACE,
+        (false, true, false) => &PaneDropSide::EDGES_OR_REPLACE,
+        (false, false, _) => &PaneDropSide::EDGES,
+    };
+    (!candidates.is_empty()).then_some(DropRules { sides, candidates })
 }
 
 pub fn split_side(side: PaneDropSide) -> Option<SplitSide> {
@@ -557,12 +568,16 @@ pub fn split_side(side: PaneDropSide) -> Option<SplitSide> {
         PaneDropSide::Right => Some(SplitSide::Right),
         PaneDropSide::Top => Some(SplitSide::Top),
         PaneDropSide::Bottom => Some(SplitSide::Bottom),
-        PaneDropSide::Center => None,
+        PaneDropSide::Center | PaneDropSide::Replace => None,
     }
 }
 
 pub fn note_drop(dragged: &TabId, target: &PaneDrop, panes: &[(TabId, Rect)]) {
     let member = panes.iter().any(|(tab, _)| tab == dragged);
+    if target.side == PaneDropSide::Replace {
+        ardia_telemetry::counts::count("split_pane_drop_replaces");
+        return;
+    }
     match split_side(target.side) {
         None => ardia_telemetry::counts::count("split_pane_drag_swaps"),
         Some(_) if member => ardia_telemetry::counts::count("split_pane_drag_redocks"),
@@ -574,6 +589,12 @@ pub fn note_drop(dragged: &TabId, target: &PaneDrop, panes: &[(TabId, Rect)]) {
 }
 
 pub fn drop_actions(dragged: &TabId, target: &PaneDrop) -> Vec<Action> {
+    if target.side == PaneDropSide::Replace {
+        return vec![Action::PutTabInPane {
+            pane: target.tab.clone(),
+            tab: dragged.clone(),
+        }];
+    }
     match split_side(target.side) {
         None => vec![Action::SwapPanes {
             a: dragged.clone(),
@@ -875,6 +896,10 @@ impl PaneLanding {
         self.land_on_pane(tab, window, cx);
     }
 
+    fn shows_pane(&self, tab: &TabId) -> bool {
+        self.panes.len() > 1 && self.panes.iter().any(|(pane, _)| pane == tab)
+    }
+
     fn release_held(&self, cx: &mut App) -> (Option<PaneDrop>, bool) {
         let released = {
             let held = self.held.read(cx);
@@ -899,7 +924,7 @@ impl PaneLanding {
         crate::primitives::haptics::tick_for_swaps(&actions);
         if !actions.is_empty() {
             self.emit.send(Msg::Stores(actions), window, cx);
-        } else if on_page && self.tears_off && self.ctx.recent.len() > 1 {
+        } else if on_page && self.tears_off && self.ctx.recent.len() > 1 && !self.shows_pane(tab) {
             self.emit.send(
                 Msg::TearOff {
                     tabs: vec![tab.clone()],

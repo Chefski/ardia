@@ -105,6 +105,7 @@ mod sleeping_titles;
 mod space_colour;
 mod split_cases;
 mod split_pane_handle;
+mod split_pane_replace;
 mod strip_groups;
 mod strip_modes;
 mod strip_reveal;

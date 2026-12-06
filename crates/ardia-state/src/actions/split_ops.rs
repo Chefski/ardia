@@ -373,10 +373,45 @@ impl Tx<'_> {
         pane: &TabId,
         tab: &TabId,
     ) -> Result<(), ActionError> {
+        let (split, held) = self.pane_taker(pane, tab)?;
+        self.leave_own_split(tab);
+        self.join_lane(pane, std::slice::from_ref(tab));
+        self.fill_pane(&split, pane, tab)?;
+        self.close_tabs(std::slice::from_ref(pane), false);
+        self.reorder_window(&held.window_id);
+        self.activate(tab);
+        Ok(())
+    }
+
+    pub(super) fn put_tab_in_pane(&mut self, pane: &TabId, tab: &TabId) -> Result<(), ActionError> {
+        let (split, held) = self.pane_taker(pane, tab)?;
+        let top_app = self
+            .s
+            .tabs
+            .get(tab)
+            .is_some_and(|t| t.pin.as_ref().is_some_and(TabPin::is_tile));
+        let incoming = if top_app {
+            self.duplicate(tab, true)?
+        } else {
+            self.leave_own_split(tab);
+            tab.clone()
+        };
+        self.join_lane(pane, std::slice::from_ref(&incoming));
+        self.fill_pane(&split, pane, &incoming)?;
+        let window = held.window_id.clone();
+        self.reorder_window(&window);
+        if self.order_tabs_as_panes(&window, &split) {
+            self.reorder_window(&window);
+        }
+        self.out.split = Some(split);
+        self.activate(&incoming);
+        Ok(())
+    }
+
+    fn pane_taker(&self, pane: &TabId, tab: &TabId) -> Result<(SplitId, Arc<Tab>), ActionError> {
         let split = self
             .s
             .split_of(pane.as_str())
-            .cloned()
             .ok_or(ActionError::Invalid("the pane isn't split"))?;
         let held = self.require_tab(pane)?;
         let incoming = self.require_listed_tab(tab)?;
@@ -386,21 +421,24 @@ impl Tx<'_> {
         {
             return Err(ActionError::Invalid("that tab can't take this pane"));
         }
+        Ok((split.id.clone(), held))
+    }
+
+    fn leave_own_split(&mut self, tab: &TabId) {
         if let Some(own) = self.s.split_of(tab.as_str()).cloned() {
             let rest = own.without_panes(&HashSet::from([tab.clone()]));
             self.replace_split(&own.id, Some(rest));
         }
-        self.join_lane(pane, std::slice::from_ref(tab));
-        let current = self.require_split(&split.id)?;
+    }
+
+    fn fill_pane(&mut self, split: &SplitId, pane: &TabId, tab: &TabId) -> Result<(), ActionError> {
+        let current = self.require_split(split)?;
         let ids: Vec<TabId> = current
             .tab_ids()
             .into_iter()
             .map(|id| if id == *pane { tab.clone() } else { id })
             .collect();
-        self.replace_split(&split.id, Some(current.with_pane_ids(&ids)));
-        self.close_tabs(std::slice::from_ref(pane), false);
-        self.reorder_window(&held.window_id);
-        self.activate(tab);
+        self.replace_split(split, Some(current.with_pane_ids(&ids)));
         Ok(())
     }
 

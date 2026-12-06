@@ -521,7 +521,9 @@ fn tile(
     let close_id = tab.id.clone();
     let drop_ctx = drops.clone();
     let double_click = refresh_shown(tab, active);
-    let defer_pick = c.layout.peek.is_some() && folder_press.is_none();
+    let defer_pick = (c.layout.peek.is_some()
+        || crate::sidebar::tab_row::shows_another_split(c, &tab.id))
+        && folder_press.is_none();
     let row = div()
         .id(row_id("tile", tab.id.as_str()))
         .a11y_button(crate::sidebar::tab_row::shown_title(c, tab))

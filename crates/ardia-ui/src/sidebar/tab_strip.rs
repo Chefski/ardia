@@ -467,6 +467,8 @@ fn press_handlers_in(
     let drag_split_members = split_members.clone();
     let ghost_window_id = c.window.id.clone();
     let payload = drag_payload(c, tab);
+    let defer_pick = crate::sidebar::tab_row::shows_another_split(c, &tab.id);
+    let deferred_pick = crate::sidebar::tab_row::pick_on_click(c, tab);
     this.child(crate::sidebar::strip_hover::anchor_probe(
         c.window.id.as_str(),
         &tab.id,
@@ -495,6 +497,9 @@ fn press_handlers_in(
     .on_mouse_down(MouseButton::Left, move |event, window, cx| {
         cx.stop_propagation();
         crate::sidebar::strip_hover::chip_pressed(&press_window, &press_tab, window, cx);
+        if defer_pick && crate::sidebar::tab_row::plain_press(event) {
+            return;
+        }
         if press_switches && !event.modifiers.platform && !event.modifiers.shift {
             note_switch_press(&press_window, &press_tab, event.position);
             crate::sidebar::strip_counts::note_pick(&pick_window, std::time::Instant::now());
@@ -517,6 +522,7 @@ fn press_handlers_in(
         cx.stop_propagation();
         close.send(Msg::PressTabClose(middle.clone()), window, cx);
     })
+    .when(defer_pick, |this| this.on_click(deferred_pick))
     .on_mouse_down(MouseButton::Right, move |event, window, cx| {
         cx.stop_propagation();
         menu.send(

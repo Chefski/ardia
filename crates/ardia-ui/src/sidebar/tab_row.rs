@@ -165,6 +165,12 @@ pub fn holds_selection(c: &Chrome, tab: &TabId) -> bool {
     selection.len() > 1 && selection.contains(tab)
 }
 
+pub(crate) fn shows_another_split(c: &Chrome, tab: &TabId) -> bool {
+    c.active
+        .and_then(|active| c.state.split_of(active.id.as_str()))
+        .is_some_and(|split| !split.contains(tab.as_str()))
+}
+
 pub(crate) fn plain_press(event: &MouseDownEvent) -> bool {
     let m = event.modifiers;
     event.click_count < 2 && !m.platform && !m.control && !m.shift && !m.alt
@@ -918,7 +924,8 @@ pub fn tab_row(c: &Chrome, tab: &Arc<Tab>, depth: usize) -> AnyElement {
         .items_center()
         .gap(px(TITLE_GAP));
     let (fade, fading) = row_look::hover_fade(c.window.id.as_str(), tab.id.as_str());
-    let defer_pick = c.layout.peek.is_some() || holds_selection(c, &tab.id);
+    let defer_pick =
+        c.layout.peek.is_some() || holds_selection(c, &tab.id) || shows_another_split(c, &tab.id);
     let row = painted_with(
         row,
         c,
