@@ -582,22 +582,18 @@ impl SettingsWindowView {
 
     fn drop_shortcut_search(&mut self, cx: &mut Context<Self>) -> bool {
         self.keyword_settle = None;
-        if self.shortcut_query.is_empty() {
-            return false;
-        }
         self.shortcut_search.update(cx, |input, cx| input.clear(cx));
-        self.shortcut_query.clear();
-        true
+        !std::mem::take(&mut self.shortcut_query).is_empty()
     }
 
     fn drop_search(&mut self, cx: &mut Context<Self>) -> bool {
+        self.search.update(cx, |input, cx| input.clear(cx));
         if self.query.is_empty() {
             return false;
         }
         if !self.query.trim().is_empty() {
             ardia_telemetry::counts::count("settings_searches_dropped");
         }
-        self.search.update(cx, |input, cx| input.clear(cx));
         self.query.clear();
         self.selected_result = 0;
         self.previewing = false;
@@ -2543,6 +2539,12 @@ impl SettingsWindowView {
             .track_focus(&self.focus)
             .capture_any_mouse_down(cx.listener(|view, _: &gpui::MouseDownEvent, _, _| {
                 view.away = false;
+            }))
+            .capture_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, _| {
+                let held = event.keystroke.modifiers;
+                if !(held.platform || held.control) {
+                    view.away = false;
+                }
             }))
             .size_full()
             .relative()

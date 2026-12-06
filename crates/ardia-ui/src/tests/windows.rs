@@ -925,6 +925,91 @@ fn settings_brought_forward_after_being_left_drops_the_old_search(cx: &mut TestA
 }
 
 #[gpui::test]
+fn settings_used_again_after_coming_back_keeps_its_search(cx: &mut TestAppContext) {
+    use crate::tests::support::{activate, bring_forward, chord, other_window};
+    let (_, handle) = settings(cx);
+    let browser = other_window(cx);
+    let search = |cx: &mut TestAppContext| {
+        handle
+            .read_with(cx, |view, cx| view.search_text(cx).to_owned())
+            .expect("open")
+    };
+    let leave_and_return = |cx: &mut TestAppContext| {
+        activate(cx, browser);
+        activate(cx, handle.into());
+    };
+    activate(cx, handle.into());
+    click(cx, handle.into(), "settings-search");
+    cx.simulate_input(handle.into(), "dark");
+    cx.run_until_parked();
+    handle
+        .update(cx, |view, _, cx| view.select(Pane::Profiles, cx))
+        .expect("open");
+    click(cx, handle.into(), "profile-name");
+
+    leave_and_return(cx);
+    cx.simulate_input(handle.into(), "x");
+    cx.run_until_parked();
+    assert!(bring_forward(cx, handle.into()));
+    assert_eq!(search(cx), "dark", "typing in another field puts it in use");
+
+    leave_and_return(cx);
+    click(cx, handle.into(), "profile-name");
+    assert!(bring_forward(cx, handle.into()));
+    assert_eq!(search(cx), "dark", "a click puts it in use");
+
+    leave_and_return(cx);
+    cx.simulate_keystrokes(handle.into(), &chord("cmd-,"));
+    cx.run_until_parked();
+    assert!(bring_forward(cx, handle.into()));
+    assert_eq!(search(cx), "", "the key that asks for Settings isn't use");
+}
+
+#[gpui::test]
+fn undo_cannot_bring_back_a_search_cleared_on_reopen(cx: &mut TestAppContext) {
+    use crate::tests::support::{activate, bring_forward, chord, other_window};
+    let (_, handle) = settings(cx);
+    let browser = other_window(cx);
+    let texts = |cx: &mut TestAppContext| {
+        handle
+            .read_with(cx, |view, cx| {
+                (
+                    view.search_text(cx).to_owned(),
+                    view.shortcut_search_text(cx).to_owned(),
+                )
+            })
+            .expect("open")
+    };
+    activate(cx, handle.into());
+    click(cx, handle.into(), "settings-pane:Shortcuts");
+    click(cx, handle.into(), "shortcuts-search");
+    cx.simulate_input(handle.into(), "tab");
+    cx.run_until_parked();
+    activate(cx, browser);
+    assert!(bring_forward(cx, handle.into()));
+    assert_eq!(texts(cx), (String::new(), String::new()));
+    cx.simulate_keystrokes(handle.into(), &chord("cmd-z"));
+    cx.run_until_parked();
+    assert_eq!(texts(cx), (String::new(), String::new()));
+
+    click(cx, handle.into(), "settings-search");
+    cx.simulate_input(handle.into(), "dark");
+    cx.simulate_keystrokes(handle.into(), &chord("cmd-a"));
+    cx.simulate_keystrokes(handle.into(), "backspace");
+    cx.run_until_parked();
+    assert_eq!(texts(cx), (String::new(), String::new()));
+    activate(cx, browser);
+    assert!(bring_forward(cx, handle.into()));
+    cx.simulate_keystrokes(handle.into(), &chord("cmd-z"));
+    cx.run_until_parked();
+    assert_eq!(
+        texts(cx),
+        (String::new(), String::new()),
+        "a search emptied by hand before leaving stays empty"
+    );
+}
+
+#[gpui::test]
 fn a_switch_flipped_mid_search_keeps_the_search_until_settings_is_left_and_reopened(
     cx: &mut TestAppContext,
 ) {
