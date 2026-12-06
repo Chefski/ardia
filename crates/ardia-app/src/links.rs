@@ -690,7 +690,12 @@ mod tests {
     }
 
     fn open_window(state: &mut BrowserState, kind: WindowKind) -> (WindowId, ProfileId) {
-        let launch = format!("links-{}", state.windows.len());
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT_LAUNCH: AtomicUsize = AtomicUsize::new(0);
+        let launch = format!(
+            "links-window-{}",
+            NEXT_LAUNCH.fetch_add(1, Ordering::Relaxed)
+        );
         let window = state
             .apply(
                 Action::OpenWindow {
@@ -857,6 +862,7 @@ mod tests {
             })
         );
         let (replacement, replacement_profile) = open_window(&mut s, WindowKind::Incognito);
+        assert_ne!(replacement, private);
         let opened = BatchOpened::default();
         opened.replaced(private, replacement.clone());
         assert_eq!(
