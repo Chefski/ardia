@@ -2,8 +2,10 @@
 set -euo pipefail
 usage='usage: scripts/linux/deb-install-test.sh <Ardia-<version>-linux-x64.deb> [<image>...]
 
-Installs the .deb with apt in fresh containers (docker or podman) and checks
-that its dependencies resolve, a build from before the browser was renamed
+Installs the .deb with apt in fresh containers (docker or podman), without its
+Recommends, and checks that its dependencies resolve, the EGL, GL and Vulkan
+libraries and Mesa drivers that the browser and the GPUI shell load at runtime
+are installed, a build from before the browser was renamed
 upgrades to it while its browser runs, and that browser relaunches through
 lib/ardia/chrome into lib/ardia/ardia, every library the ardia binary needs is found, ardia
 --version runs, chrome-sandbox is setuid root, ardia is an x-www-browser
@@ -39,7 +41,7 @@ snapshot() {
 }
 apt-get update -qq
 if [ "$WITH_APPARMOR" = 1 ]; then apt-get install -y -qq --no-install-recommends apparmor >/dev/null; fi
-apt-get satisfy -y -qq "$(dpkg-deb -f /pkg/ardia.deb Depends), $(dpkg-deb -f /pkg/ardia.deb Recommends)" >/tmp/deps.log 2>&1 \
+apt-get satisfy -y -qq --no-install-recommends "$(dpkg-deb -f /pkg/ardia.deb Depends)" >/tmp/deps.log 2>&1 \
   || { cat /tmp/deps.log; fail "the dependencies do not resolve"; }
 echo "ok   dependencies resolve"
 version=$(dpkg-deb -f /pkg/ardia.deb Version)
@@ -85,13 +87,13 @@ browse() {
   return 1
 }
 snapshot >/tmp/before
-apt-get install -y -qq /tmp/prerename.deb >/tmp/prerename-install.log 2>&1 || { cat /tmp/prerename-install.log; fail "the pre-rename build does not install"; }
+apt-get install -y -qq --no-install-recommends /tmp/prerename.deb >/tmp/prerename-install.log 2>&1 || { cat /tmp/prerename-install.log; fail "the pre-rename build does not install"; }
 if [ -e /etc/apparmor.d/abi/4.0 ]; then
   grep -q "^profile ardia /usr/lib/ardia/chrome " /etc/apparmor.d/ardia || fail "the pre-rename build'"'"'s AppArmor profile is not attached to /usr/lib/ardia/chrome"
 fi
 browse /usr/lib/ardia/chrome /tmp/prerename-browser.log || fail "the pre-rename build'"'"'s browser does not start"
 running=$started
-apt-get install -y -qq /pkg/ardia.deb >/tmp/install.log 2>&1 || { cat /tmp/install.log; fail "the upgrade from the pre-rename build does not install"; }
+apt-get install -y -qq --no-install-recommends /pkg/ardia.deb >/tmp/install.log 2>&1 || { cat /tmp/install.log; fail "the upgrade from the pre-rename build does not install"; }
 [ "$(dpkg-query -W -f="\${Version}" ardia)" = "$version" ] || fail "dpkg says ardia is $(dpkg-query -W -f="\${Version}" ardia), not $version"
 alive $running || { cat /tmp/prerename-browser.log; fail "the upgrade stopped the browser started before it"; }
 [ "$(exe_of $running)" = "/usr/lib/ardia/chrome (deleted)" ] || fail "the browser from before the upgrade runs $(exe_of $running)"
@@ -110,6 +112,13 @@ linked=$(LD_LIBRARY_PATH=/usr/lib/ardia ldd "${check_bins[@]}" 2>&1) || fail "ld
 missing=$(grep "not found" <<<"$linked" || true)
 [ -z "$missing" ] || fail "unresolved libraries: $missing"
 echo "ok   libraries resolve"
+for runtime in libEGL.so.1 libGL.so.1 libvulkan.so.1; do
+  ldconfig -p | grep "^[[:space:]]*$runtime " >/dev/null || fail "$runtime, which the browser or the GPUI shell loads at runtime, is not installed"
+done
+compgen -G "/usr/share/vulkan/icd.d/*.json" >/dev/null || fail "no Vulkan driver is installed"
+compgen -G "/usr/lib/x86_64-linux-gnu/dri/*" >/dev/null || compgen -G "/usr/lib/x86_64-linux-gnu/gbm/*" >/dev/null \
+  || fail "no Mesa EGL or GL driver is installed"
+echo "ok   EGL, GL and Vulkan libraries and drivers are installed"
 [ "$(stat -c "%a %U" /usr/lib/ardia/chrome-sandbox)" = "4755 root" ] || fail "chrome-sandbox is not setuid root"
 echo "ok   chrome-sandbox is setuid root"
 version=$(/usr/bin/ardia --version) || fail "ardia --version exited $?"

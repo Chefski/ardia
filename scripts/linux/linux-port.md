@@ -820,16 +820,20 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
     Chromium loads at run time (GTK 3, libsecret, Liberation fonts, xdg-utils) and `curl`, which the bundled CLI
     installer downloads with, and `openssl` (the update helper used it before `ardia-update-verify`; it stays until
     the packaging fixtures under `engine/patches/build/tests` drop it). A library with no
-    package in `SONAME_PACKAGES` fails the build, so a new engine dependency can't ship unnoticed. polkit, `pkexec`
-    and Vulkan are `Recommends`;
+    package in `SONAME_PACKAGES` fails the build, so a new engine dependency can't ship unnoticed. The GPU stack is
+    loaded with `dlopen`, so no `NEEDED` entry names it: `DEB_GPU_LOADED_AT_RUNTIME` adds `libegl1` and `libgl1`
+    (ANGLE's EGL and GLX backends, and wgpu's GLES fallback), `libgl1-mesa-dri`, and `libvulkan1` with
+    `mesa-vulkan-drivers | vulkan-icd` (wgpu's Vulkan renderer for the GPUI shell), so a minimal Ubuntu install gets a
+    working GPU path instead of a blank window or SwiftShader. polkit and `pkexec` are `Recommends`;
   - it `Provides: www-browser`; `postinst` makes `chrome-sandbox` setuid root, copies the AppArmor profile to
     `/etc/apparmor.d/ardia` and loads it where `/etc/apparmor.d/abi/4.0` exists, as `install.sh` does, and registers
     `/usr/bin/ardia` as the `x-www-browser` and `gnome-www-browser` alternative (priority 100), also on dpkg's
     `abort-remove`, `abort-deconfigure` and `abort-upgrade` rollbacks; `prerm` unregisters it only on `remove`, so a
     deconfigure that dpkg rolls back keeps an admin's choice, and `postrm` unloads and deletes the profile (and its cache) on remove and purge.
 
-  `scripts/linux/deb-install-test.sh <deb>` installs it with apt in `debian:13` and `ubuntu:24.04` containers (Ubuntu
-  with the apparmor package): the dependencies resolve, a build from before the rename (this `.deb` with the browser
+  `scripts/linux/deb-install-test.sh <deb>` installs it with apt, without its Recommends, in `debian:13` and
+  `ubuntu:24.04` containers (Ubuntu with the apparmor package): the dependencies resolve, `libEGL.so.1`, `libGL.so.1`,
+  `libvulkan.so.1`, a Vulkan driver and a Mesa EGL/GL driver are installed, a build from before the rename (this `.deb` with the browser
   moved back to `lib/ardia/chrome` and the profile attached there) upgrades to it while its browser runs, and that
   browser relaunches through `lib/ardia/chrome` into `lib/ardia/ardia`, `ldd` finds every library, `ardia --version` runs,
   `chrome-sandbox` is setuid root, the browser alternatives and `curl` are there, the profile appears only with the
@@ -847,8 +851,10 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
   - `Requires` comes from rpm's own generator over the ELF files and scripts, minus every library `lib/ardia`
     bundles (`__requires_exclude`, built from the tree's `*.so*` names) and the Qt shims' libraries
     (`__requires_exclude_from`); it provides none of its bundled libraries. It adds what Chromium loads at run time
-    (GTK 3 and libsecret by soname, Liberation fonts, xdg-utils, ca-certificates), `curl` or `curl-minimal` for the CLI installer and
-    `openssl`, and recommends polkit and `/usr/bin/pkexec`. No build-id links, debuginfo or brp scripts, so the
+    (GTK 3, libsecret, `libEGL.so.1` and `libGL.so.1` by soname, Liberation fonts, xdg-utils, ca-certificates), `curl` or
+    `curl-minimal` for the CLI installer and `openssl`, and recommends polkit, `/usr/bin/pkexec`, and the Mesa GL and
+    Vulkan drivers as `(Mesa-dri or mesa-dri-drivers)` and `(libvulkan_lvp or mesa-vulkan-drivers)`, openSUSE's names
+    first since `rpm-install-test.sh` hands zypper the first alternative. No build-id links, debuginfo or brp scripts, so the
     binaries ship as built;
   - the policy leaves out the `dev.ardia.linux.update` action: rpm owns the files, so `ardia-update kind` says
     `managed` and Ardia never installs an update itself (Updates and kill switches);

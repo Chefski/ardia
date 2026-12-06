@@ -214,5 +214,25 @@ class LinuxGpuiPackageTests(unittest.TestCase):
             finally:
                 linux_formats.system_libraries = original
 
+    def test_the_deb_depends_on_the_gpu_libraries_chromium_and_gpui_load_at_runtime(self):
+        original = linux_formats.system_libraries
+        linux_formats.system_libraries = lambda runtime: (['libnss3.so', 'libgbm.so.1'], {'2.17'})
+        try:
+            with tempfile.TemporaryDirectory() as scratch:
+                packages = linux_formats.deb_depends(pathlib.Path(scratch))
+        finally:
+            linux_formats.system_libraries = original
+        for package in ('libegl1', 'libgl1', 'libgl1-mesa-dri', 'libvulkan1', 'mesa-vulkan-drivers | vulkan-icd'):
+            self.assertEqual(packages.count(package), 1, package)
+        self.assertEqual(packages[0], 'libc6 (>= 2.17)')
+        self.assertFalse(set(linux_formats.DEB_GPU_LOADED_AT_RUNTIME) & set(linux_formats.DEB_RECOMMENDS))
+
+    def test_the_rpm_requires_the_gpu_libraries_and_recommends_mesa_drivers(self):
+        for library in ('libEGL.so.1()(64bit)', 'libGL.so.1()(64bit)'):
+            self.assertIn(library, linux_formats.RPM_REQUIRES)
+        for driver in ('mesa-dri-drivers', 'mesa-vulkan-drivers'):
+            self.assertIn(driver, linux_formats.RPM_RECOMMENDS)
+
+
 if __name__ == '__main__':
     unittest.main()

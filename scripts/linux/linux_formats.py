@@ -155,12 +155,15 @@ SONAME_ARCH_PACKAGES = {
 }
 ARCH_ALWAYS = ('curl', 'openssl', 'gtk3', 'ttf-liberation', 'xdg-utils')
 DEB_LOADED_AT_RUNTIME = ('libgtk-3-0t64 | libgtk-3-0', 'libsecret-1-0', 'fonts-liberation', 'xdg-utils')
+DEB_GPU_LOADED_AT_RUNTIME = ('libegl1', 'libgl1', 'libgl1-mesa-dri', 'libvulkan1', 'mesa-vulkan-drivers | vulkan-icd')
 DEB_CLI_INSTALLER = ('curl',)
 DEB_UPDATER = ('openssl',)
-DEB_RECOMMENDS = ('polkitd | policykit-1', 'pkexec | policykit-1', 'libvulkan1')
+DEB_RECOMMENDS = ('polkitd | policykit-1', 'pkexec | policykit-1')
 BROWSER_ALTERNATIVES = ('x-www-browser', 'gnome-www-browser')
-RPM_REQUIRES = ('libgtk-3.so.0()(64bit)', 'libsecret-1.so.0()(64bit)', 'liberation-fonts', 'xdg-utils', '(curl or curl-minimal)', 'openssl', 'ca-certificates')
-RPM_RECOMMENDS = ('polkit', '/usr/bin/pkexec')
+RPM_GPU_LOADED_AT_RUNTIME = ('libEGL.so.1()(64bit)', 'libGL.so.1()(64bit)')
+RPM_REQUIRES = ('libgtk-3.so.0()(64bit)', 'libsecret-1.so.0()(64bit)', *RPM_GPU_LOADED_AT_RUNTIME, 'liberation-fonts', 'xdg-utils',
+                '(curl or curl-minimal)', 'openssl', 'ca-certificates')
+RPM_RECOMMENDS = ('polkit', '/usr/bin/pkexec', 'mesa-dri-drivers', 'mesa-vulkan-drivers')
 PLUGIN_LAUNCHER = 'ardia-plugin-launcher'
 PLUGIN_SANDBOX_PACKAGE = 'bubblewrap'
 RPM_SHARED_FOLDERS = ('/usr/share/polkit-1', '/usr/share/polkit-1/actions', '/usr/share/icons/hicolor', '/usr/share/icons/hicolor/256x256',
@@ -304,7 +307,7 @@ def deb_depends(runtime):
     if unknown:
         raise ValueError('no Debian package known for ' + ', '.join(unknown) + ': add it to SONAME_PACKAGES in scripts/linux/linux_formats.py')
     packages = [f'libc6 (>= {max(glibc, key=numeric_version)})']
-    for package in [SONAME_PACKAGES[name] for name in system] + list(DEB_LOADED_AT_RUNTIME + DEB_CLI_INSTALLER + DEB_UPDATER) + plugin_sandbox_packages(runtime):
+    for package in [SONAME_PACKAGES[name] for name in system] + list(DEB_LOADED_AT_RUNTIME + DEB_GPU_LOADED_AT_RUNTIME + DEB_CLI_INSTALLER + DEB_UPDATER) + plugin_sandbox_packages(runtime):
         if package not in packages:
             packages.append(package)
     return packages

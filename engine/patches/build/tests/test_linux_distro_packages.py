@@ -73,6 +73,8 @@ class DebDependsTests(unittest.TestCase):
         self.assertIn('libsecret-1-0', packages)
         self.assertIn('xdg-utils', packages)
         self.assertIn('curl', packages)
+        for gpu in ('libegl1', 'libgl1', 'libgl1-mesa-dri', 'libvulkan1', 'mesa-vulkan-drivers | vulkan-icd'):
+            self.assertEqual(packages.count(gpu), 1, gpu)
         self.assertFalse([package for package in packages if 'qt' in package.lower()])
 
     def test_an_unknown_soname_fails_the_build(self):
@@ -163,9 +165,11 @@ class RpmTests(unittest.TestCase):
         self.assertIn('%global __requires_exclude_from ^/usr/lib/ardia/(libqt5_shim\\\\.so|libqt6_shim\\\\.so)$\n', spec)
         self.assertIn('%global __provides_exclude_from ^/usr/lib/ardia/.*$\n', spec)
         self.assertIn('%global _build_id_links none\n', spec)
-        for name in ('libgtk-3.so.0()(64bit)', 'libsecret-1.so.0()(64bit)', 'xdg-utils', '(curl or curl-minimal)', 'openssl'):
+        for name in ('libgtk-3.so.0()(64bit)', 'libsecret-1.so.0()(64bit)', 'libEGL.so.1()(64bit)', 'libGL.so.1()(64bit)', 'xdg-utils',
+                     '(curl or curl-minimal)', 'openssl'):
             self.assertIn(f'Requires: {name}\n', spec)
-        self.assertIn('Recommends: /usr/bin/pkexec\n', spec)
+        for name in ('/usr/bin/pkexec', 'mesa-dri-drivers', 'mesa-vulkan-drivers'):
+            self.assertIn(f'Recommends: {name}\n', spec)
         files = spec[spec.index('%files'):spec.index('%changelog')]
         for owned in ('/usr/lib/ardia\n', '/usr/bin/ardia\n', '%dir /usr/share/polkit-1/actions\n', '/usr/share/licenses/ardia\n',
                       '/usr/share/applications/ardia.desktop\n', '/usr/share/applications/ardia-little.desktop\n',
