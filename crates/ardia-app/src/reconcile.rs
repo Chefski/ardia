@@ -363,7 +363,9 @@ impl AppCoordinator {
                 }
             );
         }
-        self.reconcile_webkit(&self.store().snapshot());
+        let state = self.store().snapshot();
+        self.apply_default_page_zoom(state.settings.page_zoom());
+        self.reconcile_webkit(&state);
         let state = self.store().snapshot();
         let mut primary_tabs = None;
         self.bridge.lock().lifecycle.begin_pass();
@@ -397,7 +399,6 @@ impl AppCoordinator {
             }
         }
         let state = self.store().snapshot();
-        self.apply_default_page_zoom(state.settings.page_zoom());
         self.apply_tab_settings(&state, &engine);
         self.apply_auto_pip_for(&state, &engine);
         self.apply_video_upscaling(state.settings.video_upscaling, &engine);

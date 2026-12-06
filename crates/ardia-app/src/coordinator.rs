@@ -280,6 +280,7 @@ pub struct Bridge {
     pub window_profiles: HashMap<WindowId, ProfileId>,
     pub applied: HashMap<TabId, Applied>,
     pub default_page_zoom: HashMap<(EngineProfileId, u64), u64>,
+    pub followed_page_zoom: Option<u64>,
     pub icon_themes: HashMap<TabId, IconTheme>,
     pub icon_urls: HashMap<TabId, String>,
     pub favicon_pages: HashMap<TabId, String>,

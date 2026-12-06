@@ -34,6 +34,14 @@ pub fn profiles_behind(
     behind
 }
 
+pub fn follow_baselines<'a>(zooms: impl Iterator<Item = &'a mut f64>, was: f64, now: f64) {
+    for zoom in zooms {
+        if (*zoom - was).abs() < 1e-3 {
+            *zoom = now;
+        }
+    }
+}
+
 pub fn forget_failed(applied: &mut HashMap<ProfileKey, u64>, key: ProfileKey, factor: f64) {
     if applied.get(&key) == Some(&factor.to_bits()) {
         applied.remove(&key);
@@ -42,6 +50,25 @@ pub fn forget_failed(applied: &mut HashMap<ProfileKey, u64>, key: ProfileKey, fa
 
 impl AppCoordinator {
     pub(crate) fn apply_default_page_zoom(&self, factor: f64) {
+        {
+            let mut bridge = self.bridge.lock();
+            let was = bridge.followed_page_zoom.replace(factor.to_bits());
+            if let Some(was) = was
+                .map(f64::from_bits)
+                .filter(|was| was.to_bits() != factor.to_bits())
+            {
+                let bridge = &mut *bridge;
+                follow_baselines(
+                    bridge
+                        .applied
+                        .values_mut()
+                        .map(|applied| &mut applied.zoom)
+                        .chain(bridge.webkit.applied_zoom.values_mut()),
+                    was,
+                    factor,
+                );
+            }
+        }
         crate::webkit::page::set_default_zoom(factor);
         let Some(engine) = self.engine() else {
             return;
@@ -66,12 +93,14 @@ impl AppCoordinator {
                 if let Err(problem) = reply.await {
                     log::debug!("the engine didn't take the default page zoom: {problem}");
                     if let Some(me) = me.upgrade() {
-                        forget_failed(&mut me.bridge.lock().default_page_zoom, key, factor);
                         me.later_under(
                             "ardia-default-page-zoom-retry",
                             crate::counted::token(),
                             DEFAULT_ZOOM_RETRY,
-                            AppCoordinator::mark_dirty,
+                            move |me| {
+                                forget_failed(&mut me.bridge.lock().default_page_zoom, key, factor);
+                                me.mark_dirty();
+                            },
                         );
                     }
                 }
@@ -113,6 +142,13 @@ mod tests {
         applied.insert(key, 1.25f64.to_bits());
         assert!(profiles_behind(&profiles, &applied, 1.25).is_empty());
         assert_eq!(profiles_behind(&profiles, &applied, 1.5).len(), 1);
+    }
+
+    #[test]
+    fn tabs_that_followed_the_old_default_take_the_new_one_as_their_baseline() {
+        let mut zooms = [1.0, 1.5, 1.0004, 0.9];
+        follow_baselines(zooms.iter_mut(), 1.0, 1.25);
+        assert_eq!(zooms, [1.25, 1.5, 1.25, 0.9]);
     }
 
     #[test]
