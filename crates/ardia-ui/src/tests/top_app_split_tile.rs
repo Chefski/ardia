@@ -1,9 +1,11 @@
 use ardia_state::model::{Orientation, TabPin};
+use ardia_state::settings::SettingsPatch;
 use ardia_state::{Action, TabId};
 use ardia_theme::layout::sidebar;
 use gpui::{TestAppContext, px};
 
 use super::support::Browser;
+use crate::sidebar::row_look;
 
 fn selector(prefix: &str, id: &str) -> &'static str {
     Box::leak(format!("{prefix}:{id}").into_boxed_str())
@@ -128,4 +130,56 @@ fn split_top_apps_that_are_not_neighbours_stay_separate_tiles(cx: &mut TestAppCo
     let card = split(&browser, cx, &[&tiles[0], &tiles[2]]);
     assert_eq!(browser.bounds(cx, card), None);
     assert_eq!(browser.bounds(cx, "tile-split-divider"), None);
+}
+
+#[gpui::test]
+fn a_sleeping_split_with_no_closed_tiles_draws_no_divider(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new().set("closedTopAppTiles", false),
+            from_sync: false,
+        },
+    );
+    let tiles = top_apps(
+        &browser,
+        cx,
+        &[
+            "https://mail.test/",
+            "https://chat-a.test/",
+            "https://chat-b.test/",
+        ],
+    );
+    split(&browser, cx, &[&tiles[1], &tiles[2]]);
+    assert!(
+        browser.bounds(cx, "tile-split-divider-line").is_some(),
+        "a shown split draws its divider"
+    );
+    focus(&browser, cx, &tiles[0]);
+    browser.act(
+        cx,
+        Action::ForgetPages {
+            tabs: vec![tiles[1].clone(), tiles[2].clone()],
+        },
+    );
+    browser.settle_rows(cx);
+    let state = browser.state();
+    for pane in &tiles[1..] {
+        let tab = state.tab(pane.as_str()).expect("the pane");
+        assert!(
+            row_look::closed_top_app(&state, tab),
+            "{} draws no closed tile",
+            pane.as_str()
+        );
+    }
+    assert_eq!(
+        browser.bounds(cx, "tile-split-divider-line"),
+        None,
+        "no divider floats between closed panes"
+    );
+    assert!(
+        browser.bounds(cx, "tile-split-divider").is_some(),
+        "the gap keeps its place"
+    );
 }

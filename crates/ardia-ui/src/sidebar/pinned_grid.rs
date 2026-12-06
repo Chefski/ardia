@@ -378,7 +378,7 @@ fn tile(
     let joined = seat.is_some();
     let frame_lit = seat.is_some_and(|seat| seat.open);
     let lit_face = active || frame_lit;
-    let selected = !active && c.is_selected(&tab.id);
+    let selected = pinned_split::draws_selected(c.is_selected(&tab.id), active, joined);
     let glass = c.look.glass;
     let bare = row_look::closed_top_app(c.state, tab);
     let radius = sidebar::PINNED_TILE_RADIUS;
@@ -821,6 +821,7 @@ fn joined_rows(
     slots: &[GridSlot],
     columns: usize,
     width: f32,
+    gap: f32,
     mut element: impl FnMut(&GridSlot, Option<SplitSeat>) -> AnyElement,
 ) -> Vec<AnyElement> {
     let splits: Vec<Option<ardia_state::SplitId>> = slots
@@ -853,10 +854,15 @@ fn joined_rows(
             .filter_map(slot_tab)
             .cloned()
             .collect();
+        let backed = pinned_split::card_backed(
+            row_look::quiet(c),
+            open,
+            pinned_split::split_bare(c, &members),
+        );
         let mut joined = Vec::new();
         for index in run.clone() {
             if index > run.start {
-                joined.push(pinned_split::split_divider(c));
+                joined.push(pinned_split::split_divider(c, gap, backed));
             }
             joined.push(element(
                 &slots[index],
@@ -867,14 +873,13 @@ fn joined_rows(
                 }),
             ));
         }
-        let span = run.len() as f32;
         cells.push(pinned_split::split_frame(
             c,
             glass_group,
             &split,
             &members,
             open,
-            width * span + sidebar::PINNED_TILE_GAP * (span - 1.0),
+            pinned_split::split_card_width(width, gap, run.len()),
             joined,
         ));
         at = run.end;
@@ -1203,7 +1208,7 @@ pub fn pinned_grid(
     let total = cells.len() + usize::from(gap_at.is_some());
     let scale = DeviceScale::of(c);
     let fit = fitted_grid(total, inner_width, balanced, scale);
-    let (columns, width) = (fit.columns, fit.width);
+    let (columns, width, gap) = (fit.columns, fit.width, fit.gap);
     let drops = DropContext::new(c);
     let heads: Vec<(TabId, bool)> = cells
         .iter()
@@ -1252,7 +1257,7 @@ pub fn pinned_grid(
     if let Some(at) = gap_at {
         slots.insert(at, GridSlot::Gap);
     }
-    let rows = joined_rows(c, glass_group, &slots, columns, width, |slot, seat| {
+    let rows = joined_rows(c, glass_group, &slots, columns, width, gap, |slot, seat| {
         let GridSlot::Cell(cell) = slot else {
             return gap_tile(width);
         };

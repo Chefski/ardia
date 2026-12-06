@@ -61,6 +61,25 @@ pub fn split_runs<T: PartialEq>(splits: &[Option<T>], columns: usize) -> Vec<Ran
     runs
 }
 
+pub fn draws_selected(in_selection: bool, active: bool, joined: bool) -> bool {
+    in_selection && (joined || !active)
+}
+
+pub fn card_backed(quiet: bool, open: bool, bare: bool) -> bool {
+    quiet || open || !bare
+}
+
+pub fn split_bare(c: &Chrome, members: &[Arc<Tab>]) -> bool {
+    members
+        .iter()
+        .all(|tab| row_look::closed_top_app(c.state, tab))
+}
+
+pub fn split_card_width(width: f32, gap: f32, span: usize) -> f32 {
+    let span = span.max(1) as f32;
+    width * span + gap * (span - 1.0)
+}
+
 pub fn split_shown(c: &Chrome, split: &SplitId) -> bool {
     c.active.is_some_and(|active| {
         c.state
@@ -69,23 +88,26 @@ pub fn split_shown(c: &Chrome, split: &SplitId) -> bool {
     })
 }
 
-pub fn split_divider(c: &Chrome) -> AnyElement {
+pub fn split_divider(c: &Chrome, gap: f32, backed: bool) -> AnyElement {
     let height = sidebar::pinned_tile_height();
     div()
         .debug_selector(|| "tile-split-divider".into())
         .flex_none()
-        .w(px(sidebar::PINNED_TILE_GAP))
+        .w(px(gap))
         .h(px(height))
         .flex()
         .items_center()
         .justify_center()
-        .child(
-            div()
-                .w(px(SPLIT_DIVIDER_WIDTH))
-                .h(px((height * SPLIT_DIVIDER_SHARE).round()))
-                .rounded_full()
-                .bg(c.p.divider),
-        )
+        .when(backed, |this| {
+            this.child(
+                div()
+                    .debug_selector(|| "tile-split-divider-line".into())
+                    .w(px(SPLIT_DIVIDER_WIDTH))
+                    .h(px((height * SPLIT_DIVIDER_SHARE).round()))
+                    .rounded_full()
+                    .bg(c.p.divider),
+            )
+        })
         .into_any_element()
 }
 
@@ -105,9 +127,8 @@ pub fn split_frame(
     let radius = sidebar::PINNED_TILE_RADIUS;
     let height = sidebar::pinned_tile_height();
     let setting = c.state.settings.shown_selected_top_app();
-    let bare = members
-        .iter()
-        .all(|tab| row_look::closed_top_app(c.state, tab));
+    let bare = split_bare(c, members);
+    let backed = card_backed(quiet, open, bare);
     let theme = IconTheme::Default;
     let selection = (open && !quiet).then(|| {
         let look = top_app_look(selected_tile_look(theme, c), setting, c.p);
@@ -144,7 +165,7 @@ pub fn split_frame(
         .flex()
         .w(px(width))
         .h(px(height))
-        .when(glass && !(bare && !open), |this| {
+        .when(glass && backed, |this| {
             this.child(grouped_control_glass(
                 c.look,
                 radius,
@@ -203,6 +224,70 @@ pub fn split_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sidebar::pinned_grid::{DeviceScale, fitted_grid};
+
+    #[test]
+    fn a_multiselected_split_keeps_its_selection_marks_as_pane_focus_moves() {
+        let marks = |active: usize| {
+            (0..2)
+                .map(|pane| draws_selected(true, pane == active, true))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(marks(0), marks(1));
+        assert_eq!(marks(0), vec![true, true]);
+        assert!(!draws_selected(true, true, false));
+        assert!(draws_selected(true, false, false));
+        assert!(!draws_selected(false, false, true));
+    }
+
+    #[test]
+    fn a_card_with_every_pane_closed_and_no_closed_tiles_has_no_backing() {
+        assert!(!card_backed(false, false, true));
+        assert!(card_backed(false, true, true));
+        assert!(card_backed(false, false, false));
+        assert!(card_backed(true, false, true));
+    }
+
+    #[test]
+    fn a_three_pane_card_spans_its_drawn_tiles_and_gaps_at_a_fractional_scale() {
+        let scale = DeviceScale {
+            interface: 1.05,
+            backing: 2.0,
+        };
+        let fit = fitted_grid(3, 240.0, false, scale);
+        let drawn = 3.0 * scale.drawn_pixels(fit.width)
+            + 2.0 * scale.drawn_pixels(sidebar::PINNED_TILE_GAP);
+        assert_eq!(
+            scale.drawn_pixels(split_card_width(fit.width, fit.gap, 3)),
+            drawn
+        );
+        assert_ne!(
+            scale.drawn_pixels(split_card_width(fit.width, sidebar::PINNED_TILE_GAP, 3)),
+            drawn,
+            "rounding the unsnapped gaps together comes up a pixel short"
+        );
+    }
+
+    #[test]
+    fn a_split_card_matches_its_drawn_tiles_at_every_scale() {
+        for interface in [0.8, 0.9, 1.0, 1.05, 1.1, 1.15, 1.25] {
+            for backing in [1.0, 2.0] {
+                let scale = DeviceScale { interface, backing };
+                for inner in (160..=360).step_by(7) {
+                    let fit = fitted_grid(3, inner as f32, false, scale);
+                    for span in 2..=fit.columns {
+                        let drawn = span as f32 * scale.drawn_pixels(fit.width)
+                            + (span - 1) as f32 * scale.drawn_pixels(sidebar::PINNED_TILE_GAP);
+                        assert_eq!(
+                            scale.drawn_pixels(split_card_width(fit.width, fit.gap, span)),
+                            drawn,
+                            "{interface}x{backing} at {inner}pt spanning {span}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn neighbours_in_one_split_and_one_row_join() {
