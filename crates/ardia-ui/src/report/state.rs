@@ -407,7 +407,12 @@ pub struct ReportView {
 
 impl ReportView {
     pub fn may_start_sending(&self) -> bool {
-        !self.upload.busy()
+        !self.upload.busy() && self.sent.is_none() && !matches!(self.upload, UploadState::Sent(_))
+    }
+
+    pub fn claim_send(&mut self) -> Option<UploadState> {
+        self.may_start_sending()
+            .then(|| std::mem::replace(&mut self.upload, UploadState::Creating))
     }
 }
 
@@ -525,6 +530,51 @@ mod tests {
             issue_number_of(Some("https://github.com/a/b/issues/42")),
             Some(42)
         );
+    }
+
+    #[test]
+    fn only_one_send_claims_the_report() {
+        let mut view = ReportView::default();
+        assert_eq!(view.claim_send(), Some(UploadState::Idle));
+        assert_eq!(view.upload, UploadState::Creating);
+        assert_eq!(
+            view.claim_send(),
+            None,
+            "a second Send while sending is ignored"
+        );
+        let failed = UploadState::Failed {
+            stage: FailedStage::Create,
+            message: String::new(),
+            created: None,
+            class: FailureClass::Offline,
+            status: 0,
+            attempts: 3,
+        };
+        view.upload = failed.clone();
+        assert_eq!(view.claim_send(), Some(failed), "Try Again claims it");
+        assert_eq!(view.claim_send(), None);
+        view.upload = UploadState::Sent(Sent {
+            id: "FB-1".into(),
+            name: None,
+            issue_url: None,
+            issue_number: None,
+            upload_ms: 0,
+            bytes: 0,
+            retries: 0,
+        });
+        assert!(!view.may_start_sending(), "a sent report never sends again");
+        view.upload = UploadState::Idle;
+        view.sent = Some(SentReport {
+            id: "FB-1".into(),
+            issue_url: None,
+            issue_number: None,
+            name: String::new(),
+            colors: Default::default(),
+            angle: 0,
+            watch_until: None,
+            watch_turns_off: false,
+        });
+        assert_eq!(view.claim_send(), None);
     }
 
     #[test]

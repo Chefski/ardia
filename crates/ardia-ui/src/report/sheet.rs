@@ -157,6 +157,7 @@ impl ReportSheetView {
                 cx,
             )
             .labelled("What happened?")
+            .multiline()
         });
         let contact = cx.new(|cx| TextInput::new("@handle or email, if you'd like a reply", cx));
         let mut subs = Vec::new();
@@ -237,9 +238,15 @@ impl ReportSheetView {
                 p.field_border
             })
             .flex()
-            .when(height > FIELD_HEIGHT, |d| d.items_start().pt(px(6.)))
+            .when(height > FIELD_HEIGHT, |d| d.items_start().py(px(6.)))
             .when(height <= FIELD_HEIGHT, |d| d.items_center())
-            .child(div().flex_1().min_w_0().child(input.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(height > FIELD_HEIGHT, |d| d.h_full())
+                    .child(input.clone()),
+            )
             .into_any_element()
     }
 
@@ -560,7 +567,6 @@ impl ReportSheetView {
                 FIELD_HEIGHT,
             )))
             .children(Self::hint(hint_of(DraftField::Contact), p));
-        let failed = matches!(view.upload, UploadState::Failed { .. });
         let footer = div()
             .mt(px(16.))
             .flex()
@@ -607,7 +613,7 @@ impl ReportSheetView {
             .child(
                 PushButton::new("report-send", send_title(&view.upload), p)
                     .kind(ButtonKind::Primary)
-                    .disabled(!view.may_start_sending() && !failed)
+                    .disabled(!view.may_start_sending())
                     .on_click(emit(ReportCommand::Send)),
             );
         let _ = cx;

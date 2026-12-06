@@ -47,6 +47,7 @@ pub fn zoom_after(current: f64, direction: i32) -> f64 {
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostCall {
     RaiseWindow(WindowId),
+    Report(crate::report::state::ReportCommand),
     Live(ardia_state::live::LiveCommand),
     Settings(crate::settings::data::SettingsCall),
     SiteAnswer(TabId, crate::site::SiteAnswer),
@@ -1031,6 +1032,10 @@ impl UiHost for MockUiHost {
 
     fn report(&self) -> Option<Arc<crate::report::state::ReportView>> {
         self.recorded.lock().report.clone()
+    }
+
+    fn report_command(&self, command: crate::report::state::ReportCommand) {
+        self.record(HostCall::Report(command));
     }
 
     fn updater(&self) -> Option<crate::host::UpdaterState> {
