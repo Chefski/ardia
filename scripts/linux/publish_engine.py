@@ -353,6 +353,7 @@ def publish(out, source, dest, repo, do_upload, cpu):
         keep_symbols(engine, symbols_stage / runtime_files.symbols_root(cpu), tools)
         write_archive(symbols_stage, symbols, runtime_files.symbols_root(cpu))
         strip(engine, tools)
+        runtime_files.check_shared_wayland(engine)
         chrome = engine / 'chrome'
         manifest = {
             'format': runtime_files.MANIFEST_FORMAT,

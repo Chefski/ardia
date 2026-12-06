@@ -11,6 +11,11 @@ key of <source> (engine/engine-key.sh --platform linux),
 from a git checkout whose key paths are clean, or computed the same way over a
 plain copy beside a <source>.commit file.
 
+When chrome links libwayland-client.so.0, the engine must ship it, with that
+SONAME, an $ORIGIN runpath in chrome, the client ABI the GPUI app calls
+exported, and no glibc newer than 2.28 (scripts/linux/runtime_files.py);
+publishing refuses anything else, before and after stripping.
+
   --out DIR        the Chromium out dir, e.g. out/Release_GN_linux_x64; copied
                    under the chromium lock and never modified
   --cpu CPU        x64 (default) or arm64: the target_cpu args.gn and every

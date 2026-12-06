@@ -1,5 +1,5 @@
 use std::{
-    cell::{RefCell, RefMut},
+    cell::{Cell, RefCell, RefMut},
     hash::Hash,
     os::{
         fd::{AsRawFd, BorrowedFd, FromRawFd as _, RawFd},
@@ -38,7 +38,7 @@ use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
     protocol::{
         wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm,
-        wl_shm_pool, wl_surface,
+        wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
     },
 };
 use wayland_protocols::ext::background_effect::v1::client::{
@@ -252,6 +252,7 @@ pub struct Globals {
     pub shm: wl_shm::WlShm,
     pub seat: wl_seat::WlSeat,
     pub viewporter: Option<wp_viewporter::WpViewporter>,
+    pub subcompositor: Option<wl_subcompositor::WlSubcompositor>,
     pub fractional_scale_manager:
         Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
     pub decoration_manager: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
@@ -305,6 +306,7 @@ impl Globals {
                 .bind(&qh, 1..=6, ())
                 .context("Wayland compositor does not provide xdg_wm_base")?,
             viewporter: globals.bind(&qh, 1..=1, ()).ok(),
+            subcompositor: globals.bind(&qh, 1..=1, ()).ok(),
             fractional_scale_manager: globals.bind(&qh, 1..=1, ()).ok(),
             decoration_manager: globals.bind(&qh, 1..=1, ()).ok(),
             layer_shell: globals.bind(&qh, 1..=5, ()).ok(),
@@ -419,6 +421,201 @@ pub(crate) struct WaylandClientState {
     registrations: Vec<RegistrationToken>,
     pub common: Rc<RefCell<LinuxCommon>>,
     ime_enabled: Option<bool>,
+    text_input_entered: bool,
+    keyboard_moved_in_batch: bool,
+    host: Option<HostDisplay>,
+    pointer_native_view: Option<(Rc<super::WaylandNativeViews>, gpui::NativeViewId)>,
+}
+
+type HostQueue = Rc<RefCell<wayland_client::EventQueue<WaylandClientStatePtr>>>;
+
+pub(crate) struct HostDisplay {
+    pub(crate) host: Rc<dyn crate::linux::HostLoop>,
+    pub(crate) connection: Connection,
+    queue: HostQueue,
+    flush_retry: Rc<Cell<Option<crate::linux::HostWatch>>>,
+}
+
+fn dispatch_host_queue(queue: &HostQueue, client: &WaylandClientStatePtr) {
+    let Ok(mut queue) = queue.try_borrow_mut() else {
+        return;
+    };
+    client.set_keyboard_moved_in_batch(false);
+    let mut dispatching = client.clone();
+    queue.dispatch_pending(&mut dispatching).log_err();
+    client.set_keyboard_moved_in_batch(false);
+}
+
+fn flush_would_block(error: &wayland_backend::client::WaylandError) -> bool {
+    matches!(
+        error,
+        wayland_backend::client::WaylandError::Io(io)
+            if io.kind() == std::io::ErrorKind::WouldBlock
+    )
+}
+
+fn flush_host(
+    host: &Rc<dyn crate::linux::HostLoop>,
+    connection: &Connection,
+    retry: &Rc<Cell<Option<crate::linux::HostWatch>>>,
+) {
+    match connection.flush() {
+        Ok(()) => {}
+        Err(error) if flush_would_block(&error) => arm_flush_retry(host, connection, retry),
+        Err(error) => log::error!("flushing the shared Wayland display: {error}"),
+    }
+}
+
+fn arm_flush_retry(
+    host: &Rc<dyn crate::linux::HostLoop>,
+    connection: &Connection,
+    retry: &Rc<Cell<Option<crate::linux::HostWatch>>>,
+) {
+    if retry.get().is_some() {
+        return;
+    }
+    let fd = connection.backend().poll_fd().as_raw_fd();
+    let weak_host = Rc::downgrade(host);
+    let callback_connection = connection.clone();
+    let callback_retry = retry.clone();
+    let watch = host.watch_fd(
+        fd,
+        crate::linux::FdInterest {
+            readable: false,
+            writable: true,
+        },
+        Box::new(move || {
+            let Some(host) = weak_host.upgrade() else {
+                return;
+            };
+            match callback_connection.flush() {
+                Err(error) if flush_would_block(&error) => {}
+                result => {
+                    result.log_err();
+                    if let Some(watch) = callback_retry.take() {
+                        let unwatch_host = host.clone();
+                        host.post_task(
+                            Duration::ZERO,
+                            Box::new(move || unwatch_host.unwatch(watch)),
+                        );
+                    }
+                }
+            }
+        }),
+    );
+    match watch {
+        Ok(watch) => retry.set(Some(watch)),
+        Err(error) => log::error!("the host can't tell GPUI when Wayland is writable: {error:#}"),
+    }
+}
+
+pub(crate) fn ime_waits_for_host_turn(host_attached: bool) -> bool {
+    host_attached
+}
+
+pub(crate) fn reenables_ime(text_input_entered: bool, focused_page_has_keyboard: bool) -> bool {
+    text_input_entered && !focused_page_has_keyboard
+}
+
+pub(crate) fn enables_ime_on_text_input_enter(
+    entered_surface_is_gpui_window: bool,
+    entered_window_page_has_keyboard: bool,
+) -> bool {
+    entered_surface_is_gpui_window && !entered_window_page_has_keyboard
+}
+
+pub(crate) fn claims_key(
+    page_has_keyboard: bool,
+    window_has_pages: bool,
+    pressed: bool,
+    modifier: bool,
+    used_before_page: bool,
+    keyboard_moved_in_batch: bool,
+) -> bool {
+    if !pressed || modifier {
+        return false;
+    }
+    if keyboard_moved_in_batch {
+        return true;
+    }
+    if page_has_keyboard {
+        used_before_page
+    } else {
+        window_has_pages
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RepeatTarget {
+    Window,
+    Page,
+}
+
+fn repeat_continues(
+    target: RepeatTarget,
+    same_press: bool,
+    page_has_keyboard: bool,
+    used_by_app: bool,
+) -> bool {
+    same_press
+        && match target {
+            RepeatTarget::Window => !page_has_keyboard,
+            RepeatTarget::Page => page_has_keyboard && used_by_app,
+        }
+}
+
+pub(crate) fn mapped_wayland_clients(maps: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for line in maps.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(_range), Some(_perms), Some(_offset), Some(_device), Some(inode)) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
+            continue;
+        };
+        let path = fields.collect::<Vec<_>>().join(" ");
+        let name = path.rsplit('/').next().unwrap_or_default();
+        if inode == "0" || !name.starts_with("libwayland-client.so") {
+            continue;
+        }
+        if !found.contains(&path) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+fn load_wayland_client() -> anyhow::Result<()> {
+    let handle = unsafe { libc::dlopen(c"libwayland-client.so.0".as_ptr(), libc::RTLD_NOW) };
+    anyhow::ensure!(
+        !handle.is_null(),
+        "libwayland-client.so.0 can't be loaded, so the app can't share the engine's Wayland display"
+    );
+    Ok(())
+}
+
+pub(crate) fn ensure_one_wayland_client() -> anyhow::Result<()> {
+    let maps = std::fs::read_to_string("/proc/self/maps")
+        .context("reading /proc/self/maps to check which libwayland-client is loaded")?;
+    let loaded = mapped_wayland_clients(&maps);
+    anyhow::ensure!(
+        loaded.len() <= 1,
+        "more than one libwayland-client is loaded ({}), so the app can't share the engine's Wayland display",
+        loaded.join(", ")
+    );
+    Ok(())
+}
+
+pub(crate) enum WaylandSourceKind {
+    Socket(Option<UnixStream>),
+    Host(
+        Rc<dyn crate::linux::HostLoop>,
+        crate::linux::HostWaylandDisplay,
+    ),
 }
 
 struct DragState<DataOffer = wl_data_offer::WlDataOffer, Window = WaylandWindowStatePtr> {
@@ -548,6 +745,174 @@ pub(crate) struct KeyRepeat {
     delay: Duration,
     current_id: u64,
     current_keycode: Option<xkb::Keycode>,
+    target: Option<RepeatTarget>,
+}
+
+impl KeyRepeat {
+    fn key_event(&mut self, pressed: bool, keycode: xkb::Keycode) -> u64 {
+        if pressed || self.current_keycode == Some(keycode) {
+            self.end();
+        }
+        self.current_id
+    }
+
+    fn start(&mut self, id: u64, keycode: xkb::Keycode, target: RepeatTarget) -> bool {
+        if self.current_id != id || self.characters_per_second == 0 {
+            return false;
+        }
+        self.current_keycode = Some(keycode);
+        self.target = Some(target);
+        true
+    }
+
+    fn is_current(&self, id: u64, keycode: xkb::Keycode, target: RepeatTarget) -> bool {
+        self.target == Some(target)
+            && self.current_id == id
+            && self.current_keycode == Some(keycode)
+    }
+
+    fn stop(&mut self) {
+        if self.target.is_some() {
+            self.end();
+        }
+    }
+
+    fn keymap_replaced(&mut self) {
+        self.end();
+    }
+
+    fn set_rate(&mut self, characters_per_second: u32, delay: Duration) {
+        self.characters_per_second = characters_per_second;
+        self.delay = delay;
+        if characters_per_second == 0 {
+            self.stop();
+        }
+    }
+
+    fn end(&mut self) {
+        self.current_id += 1;
+        self.current_keycode = None;
+        self.target = None;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EffectiveKeyboard {
+    mods: xkb::ModMask,
+    layout: xkb::LayoutIndex,
+}
+
+fn effective_keyboard(state: &xkb::State) -> EffectiveKeyboard {
+    EffectiveKeyboard {
+        mods: state.serialize_mods(xkb::STATE_MODS_EFFECTIVE),
+        layout: state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE),
+    }
+}
+
+fn keyboard_state_changed(old: EffectiveKeyboard, new: EffectiveKeyboard) -> bool {
+    old.mods != new.mods || old.layout != new.layout
+}
+
+#[derive(Clone, Copy)]
+struct KeyEventPlan {
+    repeat_id: u64,
+    keysym: xkb::Keysym,
+    modifier: bool,
+}
+
+fn plan_key_event(
+    repeat: &mut KeyRepeat,
+    keymap_state: &xkb::State,
+    key_state: wl_keyboard::KeyState,
+    keycode: xkb::Keycode,
+) -> KeyEventPlan {
+    let keysym = keymap_state.key_get_one_sym(keycode);
+    let modifier = keysym.is_modifier_key();
+    let repeat_id = repeat.key_event(key_state == wl_keyboard::KeyState::Pressed, keycode);
+    KeyEventPlan {
+        repeat_id,
+        keysym,
+        modifier,
+    }
+}
+
+fn update_keyboard_modifiers(
+    keymap_state: &mut xkb::State,
+    repeat: &mut KeyRepeat,
+    depressed: xkb::ModMask,
+    latched: xkb::ModMask,
+    locked: xkb::ModMask,
+    group: xkb::LayoutIndex,
+) {
+    let old_keyboard = effective_keyboard(keymap_state);
+    keymap_state.update_mask(depressed, latched, locked, 0, 0, group);
+    if keyboard_state_changed(old_keyboard, effective_keyboard(keymap_state)) {
+        repeat.stop();
+    }
+}
+
+fn schedule_repeat(
+    host: Option<Rc<dyn crate::linux::HostLoop>>,
+    loop_handle: &LoopHandle<'static, ()>,
+    delay: Duration,
+    interval: Duration,
+    mut tick: Box<dyn FnMut() -> bool>,
+) -> bool {
+    if let Some(host) = host {
+        post_repeating(host, delay, interval, tick);
+        return true;
+    }
+    loop_handle
+        .insert_source(
+            Timer::from_duration(delay),
+            move |event_timestamp, _metadata, _| {
+                if tick() {
+                    TimeoutAction::ToInstant(event_timestamp + interval)
+                } else {
+                    TimeoutAction::Drop
+                }
+            },
+        )
+        .is_ok()
+}
+
+fn schedule_once(
+    host: Option<Rc<dyn crate::linux::HostLoop>>,
+    loop_handle: &LoopHandle<'static, ()>,
+    delay: Duration,
+    fire: Box<dyn FnOnce(Instant)>,
+) -> bool {
+    if let Some(host) = host {
+        let deadline = Instant::now() + delay;
+        host.post_task(delay, Box::new(move || fire(deadline)));
+        return true;
+    }
+    let mut fire = Some(fire);
+    loop_handle
+        .insert_source(Timer::from_duration(delay), move |deadline, _, _| {
+            if let Some(fire) = fire.take() {
+                fire(deadline);
+            }
+            TimeoutAction::Drop
+        })
+        .is_ok()
+}
+
+fn post_repeating(
+    host: Rc<dyn crate::linux::HostLoop>,
+    delay: Duration,
+    interval: Duration,
+    mut tick: Box<dyn FnMut() -> bool>,
+) {
+    let next_host = host.clone();
+    host.post_task(
+        delay,
+        Box::new(move || {
+            if tick() {
+                post_repeating(next_host, interval, interval, tick);
+            }
+        }),
+    );
 }
 
 pub(crate) enum PendingActivation {
@@ -639,22 +1004,22 @@ impl WaylandClientStatePtr {
     pub fn schedule_frame_retry(&self, surface_id: &ObjectId) {
         let client = self.get_client();
         let state = client.borrow();
+        let host = state.host.as_ref().map(|host| host.host.clone());
+        let loop_handle = state.loop_handle.clone();
+        drop(state);
         let surface_id = surface_id.clone();
         let this = self.clone();
-        if let Err(err) = state.loop_handle.insert_source(
-            Timer::from_duration(FRAME_RETRY_INTERVAL),
-            move |deadline, _, _| {
-                let Some(client) = this.0.upgrade() else {
-                    return TimeoutAction::Drop;
-                };
-                let window = get_window(&mut client.borrow_mut(), &surface_id);
-                if let Some(window) = window {
-                    window.retry_timer_fired(deadline);
-                }
-                TimeoutAction::Drop
-            },
-        ) {
-            log::error!("Failed to schedule frame retry: {err}");
+        let fire = Box::new(move |deadline: Instant| {
+            let Some(client) = this.0.upgrade() else {
+                return;
+            };
+            let window = get_window(&mut client.borrow_mut(), &surface_id);
+            if let Some(window) = window {
+                window.retry_timer_fired(deadline);
+            }
+        });
+        if !schedule_once(host, &loop_handle, FRAME_RETRY_INTERVAL, fire) {
+            log::error!("Failed to schedule frame retry");
         }
     }
 
@@ -746,6 +1111,163 @@ impl WaylandClientStatePtr {
         if let Some(text_input) = &state.text_input {
             text_input.disable();
             text_input.commit();
+        }
+    }
+
+    pub(crate) fn native_view_took_keyboard(&self) {
+        let Some(client) = self.0.upgrade() else {
+            return;
+        };
+        let Ok(mut state) = client.try_borrow_mut() else {
+            return;
+        };
+        state.repeat.current_id += 1;
+        state.repeat.current_keycode = None;
+        if let Some(compose) = state.compose_state.as_mut() {
+            compose.reset();
+        }
+        state.pre_edit_text = None;
+        state.ime_pre_edit = None;
+        state.composing = false;
+        if state.ime_enabled == Some(true) {
+            state.ime_enabled = Some(false);
+            if let Some(text_input) = &state.text_input {
+                text_input.disable();
+                text_input.commit();
+            }
+        }
+    }
+
+    pub(crate) fn set_keyboard_moved_in_batch(&self, moved: bool) {
+        if let Some(client) = self.0.upgrade()
+            && let Ok(mut state) = client.try_borrow_mut()
+        {
+            state.keyboard_moved_in_batch = moved;
+        }
+    }
+
+    fn start_key_repeat(
+        &self,
+        id: u64,
+        keycode: xkb::Keycode,
+        target: RepeatTarget,
+        keystroke: Keystroke,
+    ) {
+        let Some(client) = self.0.upgrade() else {
+            return;
+        };
+        let mut state = client.borrow_mut();
+        if !state.repeat.start(id, keycode, target) {
+            return;
+        }
+        let interval = Duration::from_secs(1) / state.repeat.characters_per_second;
+        let delay = state.repeat.delay;
+        let host = state.host.as_ref().map(|host| host.host.clone());
+        let loop_handle = state.loop_handle.clone();
+        drop(state);
+        let held = KeyDownEvent {
+            keystroke,
+            is_held: true,
+            prefer_character_input: false,
+        };
+        let this = self.clone();
+        let tick = Box::new(move || this.repeat_key_once(id, keycode, target, &held));
+        if !schedule_repeat(host, &loop_handle, delay, interval, tick)
+            && let Ok(mut state) = client.try_borrow_mut()
+        {
+            state.repeat.stop();
+        }
+    }
+
+    fn repeat_key_once(
+        &self,
+        id: u64,
+        keycode: xkb::Keycode,
+        target: RepeatTarget,
+        held: &KeyDownEvent,
+    ) -> bool {
+        let Some(client) = self.0.upgrade() else {
+            return false;
+        };
+        let Ok(state) = client.try_borrow() else {
+            return true;
+        };
+        let same_press = state.repeat.is_current(id, keycode, target);
+        let window = state.keyboard_focused_window.clone();
+        drop(state);
+        let Some(window) = window else {
+            return false;
+        };
+        if !repeat_continues(target, same_press, window.native_keyboard(), true) {
+            return false;
+        }
+        let used = match target {
+            RepeatTarget::Page => window.offer_key_before_native_view(held.clone()),
+            RepeatTarget::Window => {
+                window.handle_input(PlatformInput::KeyDown(held.clone()));
+                true
+            }
+        };
+        let still_same_press = client
+            .try_borrow()
+            .is_ok_and(|state| state.repeat.is_current(id, keycode, target));
+        repeat_continues(target, still_same_press, window.native_keyboard(), used)
+    }
+
+    fn keyboard_moved_in_batch(&self) -> bool {
+        self.0
+            .upgrade()
+            .and_then(|client| {
+                client
+                    .try_borrow()
+                    .ok()
+                    .map(|state| state.keyboard_moved_in_batch)
+            })
+            .unwrap_or(false)
+    }
+
+    fn host_loop_for_ime(&self) -> Option<Rc<dyn crate::linux::HostLoop>> {
+        self.0.upgrade().and_then(|client| {
+            client
+                .try_borrow()
+                .ok()
+                .and_then(|state| state.host.as_ref().map(|host| host.host.clone()))
+        })
+    }
+
+    pub(crate) fn native_view_gave_back_keyboard(&self) {
+        let host = self.host_loop_for_ime();
+        if ime_waits_for_host_turn(host.is_some())
+            && let Some(host) = host
+        {
+            let client = self.clone();
+            host.post_task(
+                Duration::ZERO,
+                Box::new(move || client.reenable_ime_if_wanted()),
+            );
+            return;
+        }
+        self.reenable_ime_if_wanted();
+    }
+
+    fn reenable_ime_if_wanted(&self) {
+        let reenable = self
+            .0
+            .upgrade()
+            .and_then(|client| {
+                client.try_borrow_mut().ok().map(|state| {
+                    reenables_ime(
+                        state.text_input_entered,
+                        state
+                            .keyboard_focused_window
+                            .as_ref()
+                            .is_some_and(|window| window.native_keyboard()),
+                    )
+                })
+            })
+            .unwrap_or(false);
+        if reenable {
+            self.enable_ime();
         }
     }
 
@@ -889,13 +1411,21 @@ pub struct WaylandConnection(Rc<RefCell<WaylandClientState>>);
 
 impl Drop for WaylandConnection {
     fn drop(&mut self) {
-        let (loop_handle, registrations) = {
+        let (loop_handle, registrations, host) = {
             let mut state = self.0.borrow_mut();
             (
                 state.loop_handle.clone(),
                 std::mem::take(&mut state.registrations),
+                state.host.take(),
             )
         };
+        if let Some(host) = host {
+            if let Some(watch) = host.flush_retry.take() {
+                host.host.unwatch(watch);
+            }
+            super::set_attached_host(None);
+            host.host.set_display_dispatch(None);
+        }
         for token in registrations {
             loop_handle.remove(token);
         }
@@ -982,23 +1512,38 @@ impl WaylandConnection {
         handle: LoopHandle<'static, ()>,
         common: Rc<RefCell<LinuxCommon>>,
         environment: &GraphicalEnvironment,
-        inherited_socket: Option<UnixStream>,
+        source: WaylandSourceKind,
         activation_token: Option<String>,
     ) -> anyhow::Result<Self> {
-        let stream = match inherited_socket {
-            Some(stream) => stream,
-            None => {
-                let socket_path = wayland_socket_path(environment)?;
-                UnixStream::connect(&socket_path).with_context(|| {
-                    format!(
-                        "failed to connect to Wayland compositor at {}",
-                        socket_path.display()
-                    )
-                })?
+        let (conn, host) = match source {
+            WaylandSourceKind::Host(host, display) => {
+                load_wayland_client()?;
+                ensure_one_wayland_client()?;
+                let backend = unsafe {
+                    wayland_backend::client::Backend::from_foreign_display(display.as_ptr().cast())
+                };
+                (Connection::from_backend(backend), Some(host))
+            }
+            WaylandSourceKind::Socket(inherited_socket) => {
+                let stream = match inherited_socket {
+                    Some(stream) => stream,
+                    None => {
+                        let socket_path = wayland_socket_path(environment)?;
+                        UnixStream::connect(&socket_path).with_context(|| {
+                            format!(
+                                "failed to connect to Wayland compositor at {}",
+                                socket_path.display()
+                            )
+                        })?
+                    }
+                };
+                (
+                    Connection::from_socket(stream)
+                        .context("failed to connect to Wayland compositor")?,
+                    None,
+                )
             }
         };
-        let conn =
-            Connection::from_socket(stream).context("failed to connect to Wayland compositor")?;
         let (globals, mut event_queue) = registry_queue_init::<WaylandClientStatePtr>(&conn)
             .context("failed to initialize Wayland registry")?;
         let qh = event_queue.handle();
@@ -1053,6 +1598,16 @@ impl WaylandConnection {
             frame_ping,
         )
         .context("failed to bind required Wayland globals")?;
+        if host.is_some() {
+            anyhow::ensure!(
+                globals.subcompositor.is_some(),
+                "the compositor has no wl_subcompositor, so pages can't be placed in the app's windows"
+            );
+            anyhow::ensure!(
+                globals.viewporter.is_some(),
+                "the compositor has no wp_viewporter, so pages can't be clipped to the app's layout"
+            );
+        }
 
         let data_device = globals
             .data_device_manager
@@ -1111,6 +1666,7 @@ impl WaylandConnection {
                 delay: Duration::from_millis(500),
                 current_id: 0,
                 current_keycode: None,
+                target: None,
             },
             modifiers: Modifiers {
                 shift: false,
@@ -1145,6 +1701,10 @@ impl WaylandConnection {
             },
             registrations: Vec::new(),
             ime_enabled: None,
+            text_input_entered: false,
+            keyboard_moved_in_batch: false,
+            host: None,
+            pointer_native_view: None,
         }));
 
         // From here on, `Drop` removes whatever was registered if a later step fails.
@@ -1233,6 +1793,32 @@ impl WaylandConnection {
             .context("failed to receive initial Wayland state")
             .log_err();
 
+        if let Some(host) = host {
+            let queue: HostQueue = Rc::new(RefCell::new(event_queue));
+            let flush_retry = Rc::new(Cell::new(None));
+            host.set_display_dispatch(Some(Box::new({
+                let queue = queue.clone();
+                let client = pointer.clone();
+                let host = Rc::downgrade(&host);
+                let connection = conn.clone();
+                let flush_retry = flush_retry.clone();
+                move || {
+                    dispatch_host_queue(&queue, &client);
+                    if let Some(host) = host.upgrade() {
+                        flush_host(&host, &connection, &flush_retry);
+                    }
+                }
+            })));
+            super::set_attached_host(Some(host.clone()));
+            client.0.borrow_mut().host = Some(HostDisplay {
+                host,
+                connection: conn,
+                queue,
+                flush_retry,
+            });
+            return Ok(client);
+        }
+
         client.register_source(
             handle.insert_source(WaylandSource::new(conn, event_queue), {
                 let mut client = pointer;
@@ -1252,6 +1838,25 @@ impl WaylandConnection {
         let token = result.map_err(|error| anyhow::anyhow!("{description}: {error}"))?;
         self.0.borrow_mut().registrations.push(token);
         Ok(())
+    }
+
+    pub(crate) fn flush_host_display(&self) {
+        let host = self.0.try_borrow().ok().and_then(|state| {
+            state.host.as_ref().map(|host| {
+                (
+                    host.host.clone(),
+                    host.connection.clone(),
+                    host.queue.clone(),
+                    host.flush_retry.clone(),
+                )
+            })
+        });
+        let Some((host, connection, queue, flush_retry)) = host else {
+            return;
+        };
+        let client = WaylandClientStatePtr(Rc::downgrade(&self.0));
+        dispatch_host_queue(&queue, &client);
+        flush_host(&host, &connection, &flush_retry);
     }
 
     pub(crate) fn has_windows(&self) -> bool {
@@ -1685,6 +2290,8 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
 delegate_noop!(WaylandClientStatePtr: ignore xdg_activation_v1::XdgActivationV1);
 delegate_noop!(WaylandClientStatePtr: ignore xdg_system_bell_v1::XdgSystemBellV1);
 delegate_noop!(WaylandClientStatePtr: ignore wl_compositor::WlCompositor);
+delegate_noop!(WaylandClientStatePtr: ignore wl_subcompositor::WlSubcompositor);
+delegate_noop!(WaylandClientStatePtr: ignore wl_subsurface::WlSubsurface);
 delegate_noop!(WaylandClientStatePtr: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
 delegate_noop!(WaylandClientStatePtr: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
 delegate_noop!(WaylandClientStatePtr: ignore wl_data_device_manager::WlDataDeviceManager);
@@ -2047,8 +2654,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
         let mut state = client.borrow_mut();
         match event {
             wl_keyboard::Event::RepeatInfo { rate, delay } => {
-                state.repeat.characters_per_second = rate as u32;
-                state.repeat.delay = Duration::from_millis(delay as u64);
+                state.repeat.set_rate(
+                    rate.max(0) as u32,
+                    Duration::from_millis(delay.max(0) as u64),
+                );
             }
             wl_keyboard::Event::Keymap {
                 format: WEnum::Value(format),
@@ -2079,6 +2688,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                     .flatten()
                     .expect("Failed to create keymap")
                 };
+                state.repeat.keymap_replaced();
                 state.keymap_state = Some(xkb::State::new(&keymap));
                 state.compose_state = get_xkb_compose_state(&xkb_context);
                 drop(state);
@@ -2121,10 +2731,23 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
             } => {
                 let focused_window = state.keyboard_focused_window.clone();
 
+                let old_layout = state
+                    .keymap_state
+                    .as_ref()
+                    .unwrap()
+                    .serialize_layout(xkbcommon::xkb::STATE_LAYOUT_EFFECTIVE);
+                {
+                    let state = &mut *state;
+                    update_keyboard_modifiers(
+                        state.keymap_state.as_mut().unwrap(),
+                        &mut state.repeat,
+                        mods_depressed,
+                        mods_latched,
+                        mods_locked,
+                        group,
+                    );
+                }
                 let keymap_state = state.keymap_state.as_mut().unwrap();
-                let old_layout =
-                    keymap_state.serialize_layout(xkbcommon::xkb::STATE_LAYOUT_EFFECTIVE);
-                keymap_state.update_mask(mods_depressed, mods_latched, mods_locked, 0, 0, group);
                 state.modifiers = modifiers_from_xkb(keymap_state);
                 let keymap_state = state.keymap_state.as_mut().unwrap();
                 state.capslock = capslock_from_xkb(keymap_state);
@@ -2145,9 +2768,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
             }
             wl_keyboard::Event::Key {
                 serial,
+                time,
                 key,
                 state: WEnum::Value(key_state),
-                ..
             } => {
                 if key_state == wl_keyboard::KeyState::Pressed {
                     let focused_surface = state
@@ -2165,13 +2788,61 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                 let Some(focused_window) = focused_window else {
                     return;
                 };
-
-                let keymap_state = state.keymap_state.as_ref().unwrap();
                 let keycode = Keycode::from(key + MIN_KEYCODE);
-                let keysym = keymap_state.key_get_one_sym(keycode);
+                let plan = {
+                    let state = &mut *state;
+                    plan_key_event(
+                        &mut state.repeat,
+                        state.keymap_state.as_ref().unwrap(),
+                        key_state,
+                        keycode,
+                    )
+                };
+                let repeat_id = plan.repeat_id;
+                let keysym = plan.keysym;
+                let keymap_state = state.keymap_state.as_ref().unwrap();
+
+                if focused_window.native_keyboard() {
+                    let pressed = key_state == wl_keyboard::KeyState::Pressed;
+                    let keystroke = (pressed && !plan.modifier)
+                        .then(|| keystroke_from_xkb(keymap_state, state.modifiers, keycode));
+                    drop(state);
+                    if let Some(keystroke) = keystroke {
+                        let event = KeyDownEvent {
+                            keystroke: keystroke.clone(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        };
+                        let used = focused_window.offer_key_before_native_view(event);
+                        if claims_key(
+                            true,
+                            true,
+                            true,
+                            false,
+                            used,
+                            this.keyboard_moved_in_batch(),
+                        ) {
+                            focused_window.claim_native_key(time, key);
+                        }
+                        if repeat_continues(
+                            RepeatTarget::Page,
+                            true,
+                            focused_window.native_keyboard(),
+                            used,
+                        ) {
+                            this.start_key_repeat(
+                                repeat_id,
+                                keycode,
+                                RepeatTarget::Page,
+                                keystroke,
+                            );
+                        }
+                    }
+                    return;
+                }
 
                 match key_state {
-                    wl_keyboard::KeyState::Pressed if !keysym.is_modifier_key() => {
+                    wl_keyboard::KeyState::Pressed if !plan.modifier => {
                         let mut keystroke =
                             keystroke_from_xkb(keymap_state, state.modifiers, keycode);
                         if let Some(mut compose) = state.compose_state.take() {
@@ -2220,57 +2891,24 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                             prefer_character_input: false,
                         });
 
-                        state.repeat.current_id += 1;
-                        state.repeat.current_keycode = Some(keycode);
-
-                        let rate = state.repeat.characters_per_second;
-                        let repeat_interval = Duration::from_secs(1) / rate.max(1);
-                        let id = state.repeat.current_id;
-                        state
-                            .loop_handle
-                            .insert_source(Timer::from_duration(state.repeat.delay), {
-                                let input = PlatformInput::KeyDown(KeyDownEvent {
-                                    keystroke,
-                                    is_held: true,
-                                    prefer_character_input: false,
-                                });
-                                let this = this.clone();
-                                move |event_timestamp, _metadata, _| {
-                                    let Some(client) = this.0.upgrade() else {
-                                        return TimeoutAction::Drop;
-                                    };
-                                    let state = client.borrow();
-                                    let is_repeating = id == state.repeat.current_id
-                                        && state.repeat.current_keycode.is_some()
-                                        && state.keyboard_focused_window.is_some();
-
-                                    if !is_repeating || rate == 0 {
-                                        return TimeoutAction::Drop;
-                                    }
-
-                                    let focused_window =
-                                        state.keyboard_focused_window.as_ref().unwrap().clone();
-
-                                    drop(state);
-                                    focused_window.handle_input(input.clone());
-
-                                    // If the new scheduled time is in the past the event will repeat as soon as possible
-                                    TimeoutAction::ToInstant(event_timestamp + repeat_interval)
-                                }
-                            })
-                            .unwrap();
-
                         drop(state);
+                        if claims_key(
+                            false,
+                            focused_window.has_native_views(),
+                            true,
+                            false,
+                            false,
+                            this.keyboard_moved_in_batch(),
+                        ) {
+                            focused_window.claim_native_key(time, key);
+                        }
                         focused_window.handle_input(input);
+                        this.start_key_repeat(repeat_id, keycode, RepeatTarget::Window, keystroke);
                     }
-                    wl_keyboard::KeyState::Released if !keysym.is_modifier_key() => {
+                    wl_keyboard::KeyState::Released if !plan.modifier => {
                         let input = PlatformInput::KeyUp(KeyUpEvent {
                             keystroke: keystroke_from_xkb(keymap_state, state.modifiers, keycode),
                         });
-
-                        if state.repeat.current_keycode == Some(keycode) {
-                            state.repeat.current_keycode = None;
-                        }
 
                         drop(state);
                         focused_window.handle_input(input);
@@ -2295,11 +2933,22 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
         let client = this.get_client();
         let mut state = client.borrow_mut();
         match event {
-            zwp_text_input_v3::Event::Enter { .. } => {
+            zwp_text_input_v3::Event::Enter { surface } => {
+                let entered_window = get_window(&mut state, &surface.id());
+                state.text_input_entered = entered_window.is_some();
+                let enable = enables_ime_on_text_input_enter(
+                    entered_window.is_some(),
+                    entered_window
+                        .as_ref()
+                        .is_some_and(|window| window.native_keyboard()),
+                );
                 drop(state);
-                this.enable_ime();
+                if enable {
+                    this.enable_ime();
+                }
             }
             zwp_text_input_v3::Event::Leave { .. } => {
+                state.text_input_entered = false;
                 drop(state);
                 this.disable_ime();
             }
@@ -2308,6 +2957,9 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
                 let Some(window) = state.keyboard_focused_window.clone() else {
                     return;
                 };
+                if window.native_keyboard() {
+                    return;
+                }
 
                 if let Some(commit_text) = text {
                     drop(state);
@@ -2339,6 +2991,11 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
                 let Some(window) = state.keyboard_focused_window.clone() else {
                     return;
                 };
+                if window.native_keyboard() {
+                    state.ime_pre_edit = None;
+                    state.composing = false;
+                    return;
+                }
 
                 if let Some(text) = state.ime_pre_edit.take() {
                     drop(state);
@@ -2408,6 +3065,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 state.mouse_location = Some(position);
                 state.button_pressed = None;
 
+                state.pointer_native_view = super::native_view_of_surface(&surface.id());
                 if let Some(window) = get_window(&mut state, &surface.id()) {
                     state.mouse_focused_window = Some(window.clone());
 
@@ -2439,6 +3097,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 }
             }
             wl_pointer::Event::Leave { .. } => {
+                state.pointer_native_view = None;
                 if let Some(focused_window) = state.mouse_focused_window.clone() {
                     let input = PlatformInput::MouseExited(MouseExitEvent {
                         position: state.mouse_location.unwrap(),
@@ -2530,10 +3189,23 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 let button = linux_button_to_gpui(button);
                 let Some(button) = button else { return };
                 if state.mouse_focused_window.is_none() {
+                    if button_state == wl_pointer::ButtonState::Pressed
+                        && let Some((views, id)) = state.pointer_native_view.clone()
+                    {
+                        drop(state);
+                        views.notify_focused(id);
+                    }
                     return;
                 }
                 match button_state {
                     wl_pointer::ButtonState::Pressed => {
+                        if let Some(window) = state.mouse_focused_window.clone()
+                            && !window.native_keyboard()
+                        {
+                            drop(state);
+                            window.cancel_native_activation();
+                            state = client.borrow_mut();
+                        }
                         if let Some(window) = state.keyboard_focused_window.clone() {
                             if state.composing && state.text_input.is_some() {
                                 drop(state);
@@ -3212,6 +3884,439 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+
+    fn repeat_of(keycode: u32, target: RepeatTarget) -> (KeyRepeat, u64, xkb::Keycode) {
+        let keycode = xkb::Keycode::from(keycode);
+        let mut repeat = KeyRepeat {
+            characters_per_second: 25,
+            delay: Duration::from_millis(400),
+            current_id: 0,
+            current_keycode: None,
+            target: None,
+        };
+        let id = repeat.key_event(true, keycode);
+        assert!(repeat.start(id, keycode, target));
+        assert!(repeat.is_current(id, keycode, target));
+        (repeat, id, keycode)
+    }
+
+    const BOTH_TARGETS: [RepeatTarget; 2] = [RepeatTarget::Window, RepeatTarget::Page];
+
+    #[derive(Default)]
+    struct PostedTasks(RefCell<Vec<(Duration, Box<dyn FnOnce()>)>>);
+
+    impl crate::linux::HostLoop for PostedTasks {
+        fn watch_fd(
+            &self,
+            _fd: std::os::fd::RawFd,
+            _interest: crate::linux::FdInterest,
+            _callback: Box<dyn FnMut()>,
+        ) -> anyhow::Result<crate::linux::HostWatch> {
+            Ok(crate::linux::HostWatch(0))
+        }
+
+        fn unwatch(&self, _watch: crate::linux::HostWatch) {}
+
+        fn post_task(&self, delay: Duration, task: Box<dyn FnOnce()>) {
+            self.0.borrow_mut().push((delay, task));
+        }
+
+        fn request_quit(&self) {}
+    }
+
+    fn run_posted(host: &PostedTasks) -> Vec<Duration> {
+        let mut delays = Vec::new();
+        loop {
+            let next = host.0.borrow_mut().pop();
+            let Some((delay, task)) = next else {
+                break;
+            };
+            delays.push(delay);
+            task();
+        }
+        delays
+    }
+
+    fn counting_tick(ticks: &Rc<Cell<u32>>, stop_after: u32) -> Box<dyn FnMut() -> bool> {
+        let ticks = ticks.clone();
+        Box::new(move || {
+            ticks.set(ticks.get() + 1);
+            ticks.get() < stop_after
+        })
+    }
+
+    #[test]
+    fn an_attached_page_repeat_runs_on_host_tasks_until_its_press_ends() {
+        let host = Rc::new(PostedTasks::default());
+        let ticks = Rc::new(Cell::new(0));
+        post_repeating(
+            host.clone(),
+            Duration::from_millis(400),
+            Duration::from_millis(40),
+            counting_tick(&ticks, 3),
+        );
+        assert_eq!(
+            run_posted(&host),
+            [
+                Duration::from_millis(400),
+                Duration::from_millis(40),
+                Duration::from_millis(40)
+            ]
+        );
+        assert_eq!(ticks.get(), 3);
+    }
+
+    #[test]
+    fn an_attached_browser_control_key_repeat_runs_on_host_tasks_not_calloop_timers() {
+        let mut event_loop = calloop::EventLoop::<()>::try_new().unwrap();
+        let host = Rc::new(PostedTasks::default());
+        let ticks = Rc::new(Cell::new(0));
+        assert!(schedule_repeat(
+            Some(host.clone()),
+            &event_loop.handle(),
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+            counting_tick(&ticks, 3),
+        ));
+        for _ in 0..5 {
+            event_loop
+                .dispatch(Some(Duration::from_millis(5)), &mut ())
+                .unwrap();
+        }
+        assert_eq!(ticks.get(), 0);
+        assert_eq!(
+            run_posted(&host),
+            [
+                Duration::from_millis(1),
+                Duration::from_millis(1),
+                Duration::from_millis(1)
+            ]
+        );
+        assert_eq!(ticks.get(), 3);
+    }
+
+    #[test]
+    fn an_attached_frame_retry_runs_on_a_host_task_not_a_calloop_timer() {
+        let mut event_loop = calloop::EventLoop::<()>::try_new().unwrap();
+        let host = Rc::new(PostedTasks::default());
+        let fired = Rc::new(Cell::new(None));
+        let seen = fired.clone();
+        let before = Instant::now();
+        assert!(schedule_once(
+            Some(host.clone()),
+            &event_loop.handle(),
+            Duration::from_millis(1),
+            Box::new(move |deadline| seen.set(Some(deadline))),
+        ));
+        for _ in 0..5 {
+            event_loop
+                .dispatch(Some(Duration::from_millis(5)), &mut ())
+                .unwrap();
+        }
+        assert_eq!(fired.get(), None);
+        assert_eq!(run_posted(&host), [Duration::from_millis(1)]);
+        let deadline = fired.get().expect("the retry ran on the host task");
+        assert!(deadline >= before + Duration::from_millis(1));
+    }
+
+    #[test]
+    fn a_standalone_frame_retry_runs_once_on_a_calloop_timer() {
+        let mut event_loop = calloop::EventLoop::<()>::try_new().unwrap();
+        let fired = Rc::new(Cell::new(0));
+        let seen = fired.clone();
+        assert!(schedule_once(
+            None,
+            &event_loop.handle(),
+            Duration::from_millis(1),
+            Box::new(move |_| seen.set(seen.get() + 1)),
+        ));
+        for _ in 0..40 {
+            event_loop
+                .dispatch(Some(Duration::from_millis(5)), &mut ())
+                .unwrap();
+        }
+        assert_eq!(fired.get(), 1);
+    }
+
+    #[test]
+    fn a_standalone_key_repeat_runs_on_calloop_timers() {
+        let mut event_loop = calloop::EventLoop::<()>::try_new().unwrap();
+        let ticks = Rc::new(Cell::new(0));
+        assert!(schedule_repeat(
+            None,
+            &event_loop.handle(),
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+            counting_tick(&ticks, 3),
+        ));
+        for _ in 0..200 {
+            if ticks.get() >= 3 {
+                break;
+            }
+            event_loop
+                .dispatch(Some(Duration::from_millis(5)), &mut ())
+                .unwrap();
+        }
+        assert_eq!(ticks.get(), 3);
+    }
+
+    const SHIFT: xkb::ModMask = 1 << 0;
+    const CAPS_LOCK: xkb::ModMask = 1 << 1;
+
+    fn keyboard(mods: xkb::ModMask, layout: xkb::LayoutIndex) -> EffectiveKeyboard {
+        EffectiveKeyboard { mods, layout }
+    }
+
+    #[test]
+    fn a_key_repeat_ends_when_modifiers_capslock_or_layout_change() {
+        let plain = keyboard(0, 0);
+        assert!(!keyboard_state_changed(plain, plain));
+        assert!(keyboard_state_changed(plain, keyboard(SHIFT, 0)));
+        assert!(keyboard_state_changed(plain, keyboard(CAPS_LOCK, 0)));
+        assert!(keyboard_state_changed(plain, keyboard(0, 1)));
+        for target in BOTH_TARGETS {
+            let (mut repeat, id, keycode) = repeat_of(21, target);
+            repeat.stop();
+            assert!(!repeat.is_current(id, keycode, target));
+        }
+    }
+
+    #[test]
+    fn releasing_a_real_xkb_mod5_ends_an_active_repeat_though_gpui_modifiers_stay_the_same() {
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let keymap = xkb::Keymap::new_from_names(
+            &context,
+            "",
+            "pc105",
+            "us",
+            "",
+            None,
+            KEYMAP_COMPILE_NO_FLAGS,
+        )
+        .expect("test keymap should compile");
+        let mod5_index = keymap.mod_get_index("Mod5");
+        assert_ne!(mod5_index, xkb::MOD_INVALID);
+        let mod5: xkb::ModMask = 1 << mod5_index;
+        for target in BOTH_TARGETS {
+            let mut keymap_state = xkb::State::new(&keymap);
+            let mut repeat = KeyRepeat {
+                characters_per_second: 25,
+                delay: Duration::from_millis(400),
+                current_id: 0,
+                current_keycode: None,
+                target: None,
+            };
+            update_keyboard_modifiers(&mut keymap_state, &mut repeat, mod5, 0, 0, 0);
+            let gpui_while_held = modifiers_from_xkb(&keymap_state);
+            let keycode = xkb::Keycode::from(24u32);
+            let id = repeat.key_event(true, keycode);
+            assert!(repeat.start(id, keycode, target));
+            update_keyboard_modifiers(&mut keymap_state, &mut repeat, 0, 0, 0, 0);
+            assert_eq!(modifiers_from_xkb(&keymap_state), gpui_while_held);
+            assert!(!repeat.is_current(id, keycode, target));
+        }
+    }
+
+    #[test]
+    fn pressing_right_shift_while_shift_arrow_repeats_in_a_browser_control_ends_the_repeat() {
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let keymap = xkb::Keymap::new_from_names(
+            &context,
+            "",
+            "pc105",
+            "us",
+            "",
+            None,
+            KEYMAP_COMPILE_NO_FLAGS,
+        )
+        .expect("test keymap should compile");
+        let left_shift = xkb::Keycode::from(50u32);
+        let right_shift = xkb::Keycode::from(62u32);
+        let right_arrow = xkb::Keycode::from(114u32);
+        let mut keymap_state = xkb::State::new(&keymap);
+        let shift: xkb::ModMask = 1 << keymap.mod_get_index(xkb::MOD_NAME_SHIFT);
+        let mut repeat = KeyRepeat {
+            characters_per_second: 25,
+            delay: Duration::from_millis(400),
+            current_id: 0,
+            current_keycode: None,
+            target: None,
+        };
+        let pressed = wl_keyboard::KeyState::Pressed;
+        let left_shift_press = plan_key_event(&mut repeat, &keymap_state, pressed, left_shift);
+        assert!(left_shift_press.modifier);
+        update_keyboard_modifiers(&mut keymap_state, &mut repeat, shift, 0, 0, 0);
+        let arrow_press = plan_key_event(&mut repeat, &keymap_state, pressed, right_arrow);
+        assert!(!arrow_press.modifier);
+        let id = arrow_press.repeat_id;
+        assert!(repeat.start(id, right_arrow, RepeatTarget::Window));
+        let held = effective_keyboard(&keymap_state);
+        let right_shift_press = plan_key_event(&mut repeat, &keymap_state, pressed, right_shift);
+        assert!(right_shift_press.modifier);
+        update_keyboard_modifiers(&mut keymap_state, &mut repeat, shift, 0, 0, 0);
+        assert_eq!(effective_keyboard(&keymap_state), held);
+        assert!(!repeat.is_current(id, right_arrow, RepeatTarget::Window));
+    }
+
+    #[test]
+    fn a_new_keymap_ends_every_repeat_held_under_the_old_one() {
+        for target in BOTH_TARGETS {
+            let (mut repeat, id, keycode) = repeat_of(21, target);
+            repeat.keymap_replaced();
+            assert!(!repeat.is_current(id, keycode, target));
+            assert_eq!(repeat.current_keycode, None);
+        }
+    }
+
+    #[test]
+    fn releasing_another_key_keeps_a_repeat_but_its_own_release_or_a_press_ends_it() {
+        let other_key = xkb::Keycode::from(38u32);
+        for target in BOTH_TARGETS {
+            let (mut repeat, id, keycode) = repeat_of(21, target);
+            repeat.key_event(false, other_key);
+            assert!(repeat.is_current(id, keycode, target));
+            repeat.key_event(false, keycode);
+            assert!(!repeat.is_current(id, keycode, target));
+            let (mut repeat, id, keycode) = repeat_of(21, target);
+            repeat.key_event(true, other_key);
+            assert!(!repeat.is_current(id, keycode, target));
+        }
+    }
+
+    #[test]
+    fn a_repeat_rate_of_zero_ends_a_repeat_and_starts_none() {
+        for target in BOTH_TARGETS {
+            let (mut repeat, id, keycode) = repeat_of(21, target);
+            repeat.set_rate(0, Duration::from_millis(400));
+            assert!(!repeat.is_current(id, keycode, target));
+            let next = repeat.key_event(true, keycode);
+            assert!(!repeat.start(next, keycode, target));
+        }
+    }
+
+    #[test]
+    fn stopping_with_no_repeat_running_leaves_the_repeat_id_alone() {
+        let mut repeat = KeyRepeat {
+            characters_per_second: 25,
+            delay: Duration::from_millis(400),
+            current_id: 7,
+            current_keycode: None,
+            target: None,
+        };
+        repeat.stop();
+        repeat.set_rate(0, Duration::from_millis(400));
+        assert_eq!(repeat.current_id, 7);
+    }
+
+    #[test]
+    fn a_shortcut_the_app_uses_over_a_page_repeats_until_released_refocused_or_left() {
+        let page = RepeatTarget::Page;
+        assert!(repeat_continues(page, true, true, true));
+        assert!(!repeat_continues(page, false, true, true));
+        assert!(!repeat_continues(page, true, false, true));
+        assert!(!repeat_continues(page, true, true, false));
+    }
+
+    #[test]
+    fn a_browser_control_key_repeats_until_released_or_a_page_takes_the_keyboard() {
+        let window = RepeatTarget::Window;
+        assert!(repeat_continues(window, true, false, true));
+        assert!(!repeat_continues(window, false, false, true));
+        assert!(!repeat_continues(window, true, true, true));
+    }
+
+    #[test]
+    fn a_key_the_chrome_takes_right_after_it_takes_the_keyboard_back_is_claimed_from_the_page() {
+        let batch = [
+            (true, true, true, false, true, false),
+            (false, true, true, false, false, true),
+            (false, true, true, false, false, true),
+            (false, true, false, false, false, true),
+            (false, true, true, true, false, true),
+        ];
+        let claimed: Vec<bool> = batch
+            .iter()
+            .map(|&(page, pages, pressed, modifier, used, moved)| {
+                claims_key(page, pages, pressed, modifier, used, moved)
+            })
+            .collect();
+        assert_eq!(claimed, vec![true, true, true, false, false]);
+    }
+
+    #[test]
+    fn a_page_giving_back_the_keyboard_waits_for_the_host_to_release_its_text_input() {
+        assert!(ime_waits_for_host_turn(true));
+        assert!(!ime_waits_for_host_turn(false));
+    }
+
+    #[test]
+    fn text_input_entering_a_chromium_owned_surface_leaves_its_composition_alone() {
+        assert!(enables_ime_on_text_input_enter(true, false));
+        assert!(!enables_ime_on_text_input_enter(true, true));
+        assert!(!enables_ime_on_text_input_enter(false, false));
+        assert!(!enables_ime_on_text_input_enter(false, true));
+    }
+
+    #[test]
+    fn a_page_giving_back_the_keyboard_never_enables_ime_over_another_window_s_page() {
+        assert!(reenables_ime(true, false));
+        assert!(!reenables_ime(true, true));
+        assert!(!reenables_ime(false, false));
+        assert!(!reenables_ime(false, true));
+    }
+
+    #[test]
+    fn keys_a_page_keeps_or_a_window_without_pages_never_claim() {
+        assert!(!claims_key(true, true, true, false, false, false));
+        assert!(!claims_key(false, false, true, false, false, false));
+        assert!(!claims_key(true, true, false, false, true, false));
+    }
+
+    #[test]
+    fn typing_after_a_click_moves_the_keyboard_to_another_page_in_the_same_batch_is_claimed() {
+        let before_click = claims_key(true, true, true, false, false, false);
+        let after_click_on_page_b = claims_key(true, true, true, false, false, true);
+        let release_after_click = claims_key(true, true, false, false, false, true);
+        let modifier_after_click = claims_key(true, true, true, true, false, true);
+        assert!(!before_click);
+        assert!(after_click_on_page_b);
+        assert!(!release_after_click);
+        assert!(!modifier_after_click);
+        assert!(!claims_key(true, true, true, false, false, false));
+    }
+
+    #[test]
+    fn one_libwayland_client_mapped_in_many_segments_counts_once() {
+        let maps = "\
+7f00-7f10 r--p 00000000 08:01 4242 /opt/ardia/lib/ardia/libwayland-client.so.0
+7f10-7f20 r-xp 00010000 08:01 4242 /opt/ardia/lib/ardia/libwayland-client.so.0
+7f20-7f30 rw-p 00000000 00:00 0
+7f30-7f40 r-xp 00000000 08:01 77 /usr/lib/x86_64-linux-gnu/libwayland-cursor.so.0.22.0
+7f40-7f50 r-xp 00000000 08:01 78 /usr/lib/x86_64-linux-gnu/libwayland-egl.so.1
+";
+        assert_eq!(
+            mapped_wayland_clients(maps),
+            vec!["/opt/ardia/lib/ardia/libwayland-client.so.0".to_owned()]
+        );
+    }
+
+    #[test]
+    fn a_second_libwayland_client_is_reported() {
+        let maps = "\
+7f00-7f10 r-xp 00000000 08:01 4242 /opt/ardia/lib/ardia/libwayland-client.so.0
+7f10-7f20 r-xp 00000000 08:01 99 /usr/lib/x86_64-linux-gnu/libwayland-client.so.0.22.0
+7f20-7f30 r-xp 00000000 08:01 100 /tmp/with space/libwayland-client.so.0
+";
+        assert_eq!(
+            mapped_wayland_clients(maps),
+            vec![
+                "/opt/ardia/lib/ardia/libwayland-client.so.0".to_owned(),
+                "/usr/lib/x86_64-linux-gnu/libwayland-client.so.0.22.0".to_owned(),
+                "/tmp/with space/libwayland-client.so.0".to_owned(),
+            ]
+        );
+        assert!(mapped_wayland_clients("garbage\n\n").is_empty());
+    }
 
     #[test]
     fn rejects_required_globals_below_supported_versions() {

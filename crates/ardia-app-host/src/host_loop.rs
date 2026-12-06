@@ -1,18 +1,23 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::ffi::{CStr, c_void};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::mem::offset_of;
 use std::os::fd::RawFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::rc::Rc;
+use std::ptr::NonNull;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use ardia_engine::engine_api::{
     ARDIA_ENGINE_FD_READABLE, ARDIA_ENGINE_FD_WRITABLE, ARDIA_ENGINE_OK,
     ARDIA_ENGINE_SURFACE_WAYLAND, ARDIA_ENGINE_SURFACE_X11, ArdiaEngineApi, ArdiaEngineDisplay,
-    PostTaskFn, UnwatchFdFn, WatchFdFn,
+    DetachWindowFn, HostCallFn, PostTaskFn, SetDisplayDispatchFn, UnwatchFdFn, WatchFdFn,
 };
-use gpui_platform::{ATTACHED_NEEDS_X11, FdInterest, HostLoop, HostWatch};
+use gpui_platform::{
+    ATTACHED_NEEDS_X11, FdInterest, HostLoop, HostWatch, HostWaylandDisplay, NativeViewFrame,
+    NativeViewNotice,
+};
+use serde_json::{Value, json};
 
 type Task = Box<dyn FnOnce()>;
 type Ready = Box<dyn FnMut()>;
@@ -38,7 +43,111 @@ impl Registry {
 
 thread_local! {
     static REGISTRY: RefCell<Registry> = RefCell::new(Registry::default());
+    static DISPLAY_DISPATCH: RefCell<Option<Box<dyn FnMut()>>> = RefCell::new(None);
+    static NATIVE_NOTICES: RefCell<Option<NoticeWatch>> = const { RefCell::new(None) };
 }
+
+struct NoticeWatch {
+    table: Weak<TableLoop>,
+    notice: Box<dyn FnMut(NativeViewNotice)>,
+}
+
+pub(crate) fn parse_notice(json: &str) -> Option<NativeViewNotice> {
+    let value: Value = serde_json::from_str(json).ok()?;
+    let page = value.get("page")?.as_str()?.parse::<u64>().ok()?;
+    if page == 0 {
+        return None;
+    }
+    match value.get("event")?.as_str()? {
+        "focused" => Some(NativeViewNotice::Focused(page)),
+        "gone" => Some(NativeViewNotice::Gone(page)),
+        _ => None,
+    }
+}
+
+pub(crate) fn notice_watch_ended(json: &str) -> bool {
+    serde_json::from_str::<Value>(json)
+        .ok()
+        .is_none_or(|value| value.get("error").is_some())
+}
+
+unsafe extern "C" fn native_notice(_context: *mut c_void, json: *const c_char) {
+    let json = if json.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(json) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    let ended = notice_watch_ended(&json);
+    let notice = parse_notice(&json);
+    let watch = NATIVE_NOTICES.with(|slot| slot.try_borrow_mut().ok()?.take());
+    let Some(mut watch) = watch else {
+        return;
+    };
+    if let Some(notice) = notice
+        && catch_unwind(AssertUnwindSafe(|| (watch.notice)(notice))).is_err()
+    {
+        log::error!("a GPUI native view notice panicked on the engine's loop");
+    }
+    let table = watch.table.upgrade();
+    NATIVE_NOTICES.with(|slot| {
+        if let Ok(mut slot) = slot.try_borrow_mut()
+            && slot.is_none()
+        {
+            *slot = Some(watch);
+        }
+    });
+    if ended {
+        return;
+    }
+    if let Some(table) = table {
+        let rearm = Rc::downgrade(&table);
+        table.post_task(
+            Duration::ZERO,
+            Box::new(move || {
+                if let Some(table) = rearm.upgrade() {
+                    table.ask_for_native_notice();
+                }
+            }),
+        );
+    }
+}
+
+pub(crate) fn place_args(view: u64, placement: &NativeViewFrame) -> String {
+    json!({
+        "view": view.to_string(),
+        "x": placement.frame.origin.x,
+        "y": placement.frame.origin.y,
+        "width": placement.frame.size.width,
+        "height": placement.frame.size.height,
+        "clipX": placement.visible.origin.x - placement.frame.origin.x,
+        "clipY": placement.visible.origin.y - placement.frame.origin.y,
+        "clipWidth": placement.visible.size.width,
+        "clipHeight": placement.visible.size.height,
+        "scale": placement.scale,
+    })
+    .to_string()
+}
+
+unsafe extern "C" fn run_display_dispatch(_context: *mut c_void) {
+    let taken = DISPLAY_DISPATCH.with(|slot| slot.try_borrow_mut().ok()?.take());
+    let Some(mut dispatch) = taken else {
+        return;
+    };
+    if catch_unwind(AssertUnwindSafe(&mut dispatch)).is_err() {
+        log::error!("a GPUI Wayland dispatch panicked on the engine's loop");
+    }
+    DISPLAY_DISPATCH.with(|slot| {
+        if let Ok(mut slot) = slot.try_borrow_mut()
+            && slot.is_none()
+        {
+            *slot = Some(dispatch);
+        }
+    });
+}
+
+unsafe extern "C" fn ignore_reply(_context: *mut c_void, _json: *const c_char) {}
 
 fn context(id: u64) -> *mut c_void {
     id as usize as *mut c_void
@@ -98,28 +207,33 @@ fn interest_bits(interest: FdInterest) -> u32 {
     bits
 }
 
-fn check_display(table: &ArdiaEngineApi) -> anyhow::Result<()> {
+fn check_display(table: &ArdiaEngineApi) -> anyhow::Result<Option<HostWaylandDisplay>> {
     let Some(display) = table.display else {
-        return Ok(());
+        return Ok(None);
     };
     let display = unsafe { display() };
     if display.is_null() {
-        return Ok(());
+        return Ok(None);
     }
     let size = unsafe { display.cast::<u32>().read() } as usize;
     if size < offset_of!(ArdiaEngineDisplay, name) {
-        return Ok(());
+        return Ok(None);
     }
     let kind = unsafe { (*display).kind };
     if kind == ARDIA_ENGINE_SURFACE_WAYLAND {
-        anyhow::bail!("the engine runs on Wayland and {ATTACHED_NEEDS_X11}");
+        let native = table.wayland_display().and_then(NonNull::new);
+        anyhow::ensure!(
+            native.is_some() && table.set_display_dispatch.is_some(),
+            "the engine runs on Wayland without sharing its display, and {ATTACHED_NEEDS_X11}"
+        );
+        return Ok(native.map(|display| unsafe { HostWaylandDisplay::new(display) }));
     }
     if kind != ARDIA_ENGINE_SURFACE_X11 || size < offset_of!(ArdiaEngineDisplay, native_display) {
-        return Ok(());
+        return Ok(None);
     }
     let name = unsafe { (*display).name };
     if name.is_null() {
-        return Ok(());
+        return Ok(None);
     }
     let engine = unsafe { CStr::from_ptr(name) }.to_string_lossy();
     let ours = std::env::var("DISPLAY").unwrap_or_default();
@@ -127,14 +241,19 @@ fn check_display(table: &ArdiaEngineApi) -> anyhow::Result<()> {
         engine.is_empty() || engine == ours,
         "the engine draws on X display {engine:?} but the app would open {ours:?}"
     );
-    Ok(())
+    Ok(None)
 }
 
 pub struct TableLoop {
     post_task: PostTaskFn,
     watch_fd: WatchFdFn,
     unwatch_fd: UnwatchFdFn,
+    wayland_display: Option<HostWaylandDisplay>,
+    set_display_dispatch: Option<SetDisplayDispatchFn>,
+    host_call: Option<HostCallFn>,
+    detach_window: Option<DetachWindowFn>,
     stopped: Cell<bool>,
+    this: RefCell<Weak<TableLoop>>,
 }
 
 impl TableLoop {
@@ -147,19 +266,73 @@ impl TableLoop {
                 table.version
             );
         };
-        check_display(table)?;
-        Ok(Rc::new(Self {
+        let wayland_display = check_display(table)?;
+        let table_loop = Rc::new(Self {
             post_task,
             watch_fd,
             unwatch_fd,
+            wayland_display,
+            set_display_dispatch: table.set_display_dispatch,
+            host_call: table.host_call,
+            detach_window: table.detach_window,
             stopped: Cell::new(false),
-        }))
+            this: RefCell::new(Weak::new()),
+        });
+        *table_loop.this.borrow_mut() = Rc::downgrade(&table_loop);
+        Ok(table_loop)
+    }
+
+    fn call_host(
+        &self,
+        verb: &str,
+        args: &str,
+        window: u64,
+        reply: unsafe extern "C" fn(*mut c_void, *const c_char),
+    ) {
+        let Some(host_call) = self.host_call else {
+            return;
+        };
+        if self.stopped.get() {
+            return;
+        }
+        let (Ok(verb), Ok(args)) = (CString::new(verb), CString::new(args)) else {
+            return;
+        };
+        unsafe {
+            host_call(
+                verb.as_ptr(),
+                args.as_ptr(),
+                window,
+                reply,
+                std::ptr::null_mut(),
+            )
+        };
+    }
+
+    fn ask_for_native_notice(&self) {
+        if self.wayland_display.is_none() {
+            return;
+        }
+        let watching =
+            NATIVE_NOTICES.with(|slot| slot.try_borrow().is_ok_and(|slot| slot.is_some()));
+        if watching {
+            self.call_host("wayland.watchPages", "{}", 0, native_notice);
+        }
     }
 
     pub fn stop(&self) {
         if self.stopped.replace(true) {
             return;
         }
+        if let Some(set_display_dispatch) = self.set_display_dispatch
+            && self.wayland_display.is_some()
+        {
+            unsafe { set_display_dispatch(None, std::ptr::null_mut()) };
+        }
+        let dispatch = DISPLAY_DISPATCH.with(|slot| slot.try_borrow_mut().ok()?.take());
+        drop(dispatch);
+        let notices = NATIVE_NOTICES.with(|slot| slot.try_borrow_mut().ok()?.take());
+        drop(notices);
         let (watches, tasks) = REGISTRY.with_borrow_mut(|registry| {
             (
                 std::mem::take(&mut registry.watches),
@@ -238,5 +411,164 @@ impl HostLoop for TableLoop {
 
     fn request_quit(&self) {
         ardia_app::hosted_desktop::request_quit();
+    }
+
+    fn wayland_display(&self) -> Option<HostWaylandDisplay> {
+        self.wayland_display
+    }
+
+    fn set_display_dispatch(&self, dispatch: Option<Box<dyn FnMut()>>) {
+        let Some(set_display_dispatch) = self.set_display_dispatch else {
+            return;
+        };
+        if self.stopped.get() || self.wayland_display.is_none() {
+            return;
+        }
+        let install = dispatch.is_some();
+        let previous = DISPLAY_DISPATCH.with(|slot| {
+            slot.try_borrow_mut()
+                .ok()
+                .map(|mut slot| std::mem::replace(&mut *slot, dispatch))
+        });
+        drop(previous);
+        let callback = install.then_some(run_display_dispatch as unsafe extern "C" fn(*mut c_void));
+        unsafe { set_display_dispatch(callback, std::ptr::null_mut()) };
+    }
+
+    fn set_native_keyboard(&self, window: u64, view: Option<u64>) {
+        if window == 0 {
+            return;
+        }
+        let args = match view {
+            Some(view) => json!({ "view": view.to_string() }),
+            None => json!({ "view": null }),
+        };
+        self.call_host("keyboard.native", &args.to_string(), window, ignore_reply);
+    }
+
+    fn claim_native_key(&self, time: u32, key: u32) {
+        if self.wayland_display.is_none() {
+            return;
+        }
+        let args = json!({ "time": time, "key": key });
+        self.call_host("keyboard.claim", &args.to_string(), 0, ignore_reply);
+    }
+
+    fn place_native_view(&self, window: u64, view: u64, placement: NativeViewFrame) {
+        if window == 0 || view == 0 || self.wayland_display.is_none() {
+            return;
+        }
+        self.call_host(
+            "page.place",
+            &place_args(view, &placement),
+            window,
+            ignore_reply,
+        );
+    }
+
+    fn watch_native_views(&self, notice: Box<dyn FnMut(NativeViewNotice)>) {
+        if self.stopped.get() || self.wayland_display.is_none() {
+            return;
+        }
+        let first = NATIVE_NOTICES.with(|slot| {
+            let Ok(mut slot) = slot.try_borrow_mut() else {
+                return false;
+            };
+            let first = slot.is_none();
+            *slot = Some(NoticeWatch {
+                table: self.this.borrow().clone(),
+                notice,
+            });
+            first
+        });
+        if first {
+            self.ask_for_native_notice();
+        }
+    }
+
+    fn native_view_attached(&self, window: u64, view: u64, generation: u64, attached: bool) {
+        if window == 0 || view == 0 || self.wayland_display.is_none() {
+            return;
+        }
+        let args = json!({
+            "view": view.to_string(),
+            "generation": generation.to_string(),
+            "attached": attached,
+        });
+        self.call_host("page.attached", &args.to_string(), window, ignore_reply);
+    }
+
+    fn window_closing(&self, window: u64) {
+        let Some(detach_window) = self.detach_window else {
+            return;
+        };
+        if self.stopped.get() || window == 0 {
+            return;
+        }
+        unsafe { detach_window(window) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engine_notices_name_a_page_and_what_happened_to_it() {
+        assert_eq!(
+            parse_notice(r#"{"page":"140737","event":"focused"}"#),
+            Some(NativeViewNotice::Focused(140737))
+        );
+        assert_eq!(
+            parse_notice(r#"{"page":"9","event":"gone"}"#),
+            Some(NativeViewNotice::Gone(9))
+        );
+        for odd in [
+            r#"{"page":"0","event":"gone"}"#,
+            r#"{"page":"x","event":"gone"}"#,
+            r#"{"page":"9","event":"moved"}"#,
+            r#"{"page":9,"event":"gone"}"#,
+            "not json",
+        ] {
+            assert_eq!(parse_notice(odd), None, "{odd}");
+        }
+    }
+
+    #[test]
+    fn an_engine_error_or_garbage_ends_the_watch_and_a_notice_keeps_it() {
+        assert!(notice_watch_ended(r#"{"error":"Ardia is quitting"}"#));
+        assert!(notice_watch_ended(""));
+        assert!(!notice_watch_ended(r#"{"page":"9","event":"gone"}"#));
+    }
+
+    #[test]
+    fn a_page_is_placed_with_its_frame_and_a_clip_relative_to_that_frame() {
+        let placement = NativeViewFrame {
+            frame: gpui::Bounds {
+                origin: gpui::point(10, 20),
+                size: gpui::size(800, 600),
+            },
+            visible: gpui::Bounds {
+                origin: gpui::point(110, 20),
+                size: gpui::size(300, 600),
+            },
+            scale: 1.5,
+        };
+        let args: Value = serde_json::from_str(&place_args(77, &placement)).unwrap();
+        assert_eq!(args["view"], "77");
+        assert_eq!(
+            [&args["x"], &args["y"], &args["width"], &args["height"]],
+            [&json!(10), &json!(20), &json!(800), &json!(600)]
+        );
+        assert_eq!(
+            [
+                &args["clipX"],
+                &args["clipY"],
+                &args["clipWidth"],
+                &args["clipHeight"]
+            ],
+            [&json!(100), &json!(0), &json!(300), &json!(600)]
+        );
+        assert_eq!(args["scale"], 1.5);
     }
 }

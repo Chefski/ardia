@@ -162,12 +162,19 @@ int32_t ValidateWindowSurface(const ArdiaEngineWindowSurface* surface,
   }
   if (surface->kind == ARDIA_ENGINE_SURFACE_WAYLAND) {
     if (surface->size < sizeof(ArdiaEngineWindowSurface) ||
-        !surface->nativeSurface ||
+        !surface->nativeSurface || !surface->nativeShellSurface ||
+        surface->windowHandle !=
+            static_cast<uint64_t>(
+                reinterpret_cast<uintptr_t>(surface->nativeSurface)) ||
         (expected_native_display &&
          surface->nativeDisplay != expected_native_display)) {
       return ARDIA_ENGINE_ERROR_BAD_ARGUMENT;
     }
-    return ARDIA_ENGINE_ERROR_UNSUPPORTED;
+    if (active_display_kind != ARDIA_ENGINE_SURFACE_WAYLAND ||
+        !expected_native_display) {
+      return ARDIA_ENGINE_ERROR_UNSUPPORTED;
+    }
+    return ARDIA_ENGINE_OK;
   }
   return ARDIA_ENGINE_ERROR_UNSUPPORTED;
 }

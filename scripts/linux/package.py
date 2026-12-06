@@ -246,6 +246,7 @@ def package(output, app_lib, destination, content_blocker=None, version=None, cl
     if not carries_hand_off(output / ENGINE_BROWSER_NAME):
         raise ValueError(f'{ENGINE_BROWSER_NAME} has no second-launch hand-off, which a browser named {BROWSER_NAME} needs: '
                          "Chromium's singleton only recognises a running browser named chrome")
+    runtime_files.check_shared_wayland(output)
     for path in (destination, deb, appimage, rpm, flatpak):
         if path is not None and path.exists():
             raise ValueError(f'refusing to overwrite {path}')

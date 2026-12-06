@@ -416,7 +416,29 @@ static RESTORED_BACKUP_DAYS: std::sync::atomic::AtomicI64 = std::sync::atomic::A
 static WINDOWS_REALIGNED_TO_AUTO_HIDE_TABS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
+static LINUX_WAYLAND_LAUNCH: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+const WAYLAND_NATIVE: u8 = 1;
+const WAYLAND_FELL_BACK_TO_X11: u8 = 2;
+
+pub fn note_linux_wayland_launch(native: bool, fell_back_to_x11: bool) {
+    let mut bits = 0;
+    if native {
+        bits |= WAYLAND_NATIVE;
+    }
+    if fell_back_to_x11 {
+        bits |= WAYLAND_FELL_BACK_TO_X11;
+    }
+    LINUX_WAYLAND_LAUNCH.fetch_or(bits, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn note_launch_session_counts() {
+    let wayland = LINUX_WAYLAND_LAUNCH.swap(0, std::sync::atomic::Ordering::Relaxed);
+    if wayland & WAYLAND_NATIVE != 0 {
+        ardia_telemetry::counts::count("linux_wayland_native_started");
+    }
+    if wayland & WAYLAND_FELL_BACK_TO_X11 != 0 {
+        ardia_telemetry::counts::count("linux_wayland_fallback_x11");
+    }
     let days = RESTORED_BACKUP_DAYS.swap(-1, std::sync::atomic::Ordering::Relaxed);
     if days >= 0 {
         ardia_telemetry::counts::count("session_restored_from_backup");
@@ -1140,6 +1162,30 @@ mod launch_session_counts {
             kept_engine_dir: None,
             tab_freezing: true,
         }
+    }
+
+    #[test]
+    fn a_native_wayland_start_and_an_x11_fallback_are_counted_once_after_launch() {
+        let _client = crate::telemetry::test_client::start(true);
+        let on = ardia_telemetry::consent_now();
+        let field = |counts: &serde_json::Map<String, Value>, name: &str| {
+            counts.get(name).and_then(Value::as_u64)
+        };
+        super::note_linux_wayland_launch(true, false);
+        super::note_launch_session_counts();
+        let counts = ardia_telemetry::counts::take(on.as_ref());
+        assert_eq!(field(&counts, "linux_wayland_native_started"), Some(1));
+        assert_eq!(field(&counts, "linux_wayland_fallback_x11"), None);
+        super::note_linux_wayland_launch(false, true);
+        super::note_launch_session_counts();
+        let counts = ardia_telemetry::counts::take(on.as_ref());
+        assert_eq!(field(&counts, "linux_wayland_native_started"), None);
+        assert_eq!(field(&counts, "linux_wayland_fallback_x11"), Some(1));
+        super::note_linux_wayland_launch(false, false);
+        super::note_launch_session_counts();
+        let counts = ardia_telemetry::counts::take(on.as_ref());
+        assert_eq!(field(&counts, "linux_wayland_native_started"), None);
+        assert_eq!(field(&counts, "linux_wayland_fallback_x11"), None);
     }
 
     #[test]

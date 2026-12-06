@@ -38,7 +38,7 @@ _gn_args=(
   'branding_file_path="//chrome/app/theme/ardia/BRANDING"'
 )
 if [[ "$AC_TARGET_OS" == linux ]]; then
-  _gn_args+=(enable_cdm_host_verification=false enable_cdm_storage_id=false enable_rlz=false use_vaapi=true rtc_use_pipewire=true use_sysroot=true is_clang=true use_kerberos=false use_system_libffi=false use_siso=true blink_enable_generated_code_formatting=false)
+  _gn_args+=(enable_cdm_host_verification=false enable_cdm_storage_id=false enable_rlz=false use_vaapi=true rtc_use_pipewire=true use_sysroot=true is_clang=true use_kerberos=false use_system_libffi=false ardia_shared_libwayland_client=true use_siso=true blink_enable_generated_code_formatting=false)
 else
   _gn_args+=(enable_cdm_host_verification=true enable_cdm_storage_id=true enable_rlz=true)
 fi

@@ -5,6 +5,7 @@
 #include <set>
 #include <string_view>
 
+#include "ardia/linux/ac_linux_wayland_host.h"
 #include "base/environment.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "ui/aura/window.h"
@@ -81,6 +82,7 @@ void LinuxDisplayInfo::EnsureInitialized() {
     display_.kind = ARDIA_ENGINE_SURFACE_WAYLAND;
     name_ = env->GetVar("WAYLAND_DISPLAY").value_or("");
     display_.name = name_.c_str();
+    display_.nativeDisplay = EngineWaylandDisplay();
     return;
   }
 }

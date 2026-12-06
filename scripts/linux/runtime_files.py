@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 import argparse
+import collections
 import hashlib
 import json
 import lzma
+import mmap
 import os
 import pathlib
 import posixpath
 import re
 import shutil
 import stat
+import struct
 import sys
 import tarfile
 
 REQUIRED = ('chrome', 'chrome_crashpad_handler', 'icudtl.dat', 'resources.pak', 'chrome_100_percent.pak', 'chrome_200_percent.pak', 'locales', 'v8_context_snapshot.bin')
-OPTIONAL = ('snapshot_blob.bin', 'libEGL.so', 'libGLESv2.so', 'libvk_swiftshader.so', 'vk_swiftshader_icd.json', 'libvulkan.so.1', 'libqt5_shim.so', 'libqt6_shim.so', 'chrome_sandbox', 'manifest.json')
+OPTIONAL = ('snapshot_blob.bin', 'libEGL.so', 'libGLESv2.so', 'libvk_swiftshader.so', 'vk_swiftshader_icd.json', 'libvulkan.so.1', 'libwayland-client.so.0', 'libqt5_shim.so', 'libqt6_shim.so', 'chrome_sandbox', 'manifest.json')
 NEVER_STRIPPED = ('chrome_sandbox',)
 LOCALE_BUILD_FILES = ('*.info',)
 ARCHIVE_ROOT = 'ardiacore-linux-x64'
@@ -24,6 +27,31 @@ TARGET_CPU = 'x64'
 ELF_MACHINES = {'x64': 62, 'arm64': 183}
 HEX40 = re.compile(r'^[0-9a-f]{40}$')
 HEX64 = re.compile(r'^[0-9a-f]{64}$')
+HERE = pathlib.Path(__file__).resolve().parent
+SHARED_WAYLAND = 'libwayland-client.so.0'
+SHARED_WAYLAND_ABI = ('wl_display_connect', 'wl_proxy_marshal_flags', 'wl_proxy_set_tag', 'wl_proxy_get_tag', 'wl_display_prepare_read_queue',
+                      'wl_display_dispatch_queue_pending', 'wl_display_create_queue', 'wl_proxy_create_wrapper')
+SHARED_WAYLAND_GLIBC_ADVICE = 'build the engine against Chromium\'s Debian sysroot so its libwayland-client keeps to glibc 2.28'
+ORIGIN_ENTRIES = ('$ORIGIN', '$ORIGIN/.')
+ELF_SECTION = struct.Struct('<IIQQQQIIQQ')
+DYNAMIC_ENTRY = struct.Struct('<qQ')
+DYNAMIC_SYMBOL = struct.Struct('<IBBHQQ')
+SHT_STRTAB = 3
+SHT_DYNAMIC = 6
+SHT_DYNSYM = 11
+DT_NULL = 0
+DT_NEEDED = 1
+DT_SONAME = 14
+DT_RPATH = 15
+DT_RUNPATH = 29
+SHN_UNDEF = 0
+EXPORTED_BINDINGS = (1, 2)
+EXPORTED_VISIBILITIES = (0, 3)
+Linking = collections.namedtuple('Linking', 'needed soname runpath rpath exports')
+
+
+class MalformedElf(ValueError):
+    pass
 
 
 def archive_root(cpu=TARGET_CPU):
@@ -121,7 +149,136 @@ def runtime_problems(directory):
             problems.append(name)
     if not problems and not os.access(directory / 'chrome', os.X_OK):
         problems.append('chrome is not executable')
+    if not problems:
+        problems.extend(shared_wayland_problems(directory))
     return problems
+
+
+def _inside(start, length, total):
+    if start + length > total:
+        raise MalformedElf(f'{length} bytes at {start} run past the end of the file')
+
+
+def _string_table(data, sections, link):
+    if link >= len(sections) or sections[link][1] != SHT_STRTAB:
+        raise MalformedElf(f'section {link} is not a string table')
+    start, size = sections[link][4], sections[link][5]
+    _inside(start, size, len(data))
+
+    def text(offset):
+        if offset >= size:
+            raise MalformedElf(f'string offset {offset} is past the {size}-byte string table')
+        end = data.find(b'\x00', start + offset, start + size)
+        if end < 0:
+            raise MalformedElf(f'the string at {offset} runs past the end of its string table')
+        return data[start + offset:end].decode('utf-8', 'replace')
+    return text
+
+
+def _linking(data):
+    shoff, = struct.unpack_from('<Q', data, 0x28)
+    shentsize, shnum = struct.unpack_from('<HH', data, 0x3a)
+    if shnum == 0 or shentsize < ELF_SECTION.size:
+        raise MalformedElf('it has no section headers of the 64-bit size')
+    _inside(shoff, shnum * shentsize, len(data))
+    sections = [ELF_SECTION.unpack_from(data, shoff + index * shentsize) for index in range(shnum)]
+    needed, soname, runpath, rpath, exports = [], None, [], [], set()
+    for _, kind, _, _, offset, size, link, _, _, _ in sections:
+        if kind == SHT_DYNAMIC:
+            _inside(offset, size, len(data))
+            text = _string_table(data, sections, link)
+            for at in range(offset, offset + size - size % DYNAMIC_ENTRY.size, DYNAMIC_ENTRY.size):
+                tag, value = DYNAMIC_ENTRY.unpack_from(data, at)
+                if tag == DT_NULL:
+                    break
+                if tag == DT_NEEDED:
+                    needed.append(text(value))
+                elif tag == DT_SONAME:
+                    soname = text(value)
+                elif tag == DT_RUNPATH:
+                    runpath.extend(text(value).split(':'))
+                elif tag == DT_RPATH:
+                    rpath.extend(text(value).split(':'))
+        elif kind == SHT_DYNSYM:
+            _inside(offset, size, len(data))
+            text = _string_table(data, sections, link)
+            for at in range(offset + DYNAMIC_SYMBOL.size, offset + size - size % DYNAMIC_SYMBOL.size, DYNAMIC_SYMBOL.size):
+                name, info, other, shndx, _, _ = DYNAMIC_SYMBOL.unpack_from(data, at)
+                if shndx != SHN_UNDEF and info >> 4 in EXPORTED_BINDINGS and other & 3 in EXPORTED_VISIBILITIES:
+                    exports.add(text(name))
+    return Linking(needed, soname, runpath, rpath, exports)
+
+
+def linking(path):
+    with path.open('rb') as handle:
+        if os.fstat(handle.fileno()).st_size < 64:
+            raise ValueError(f'{path} is not a 64-bit little-endian ELF file')
+        with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            if data[:4] != b'\x7fELF' or data[4] != 2 or data[5] != 1:
+                raise ValueError(f'{path} is not a 64-bit little-endian ELF file')
+            try:
+                return _linking(data)
+            except (struct.error, MalformedElf) as problem:
+                raise ValueError(f'{path} has a malformed ELF dynamic section: {problem}') from problem
+
+
+def search_path(facts):
+    return facts.runpath or facts.rpath
+
+
+def is_origin_entry(entry):
+    return entry.replace('${ORIGIN}', '$ORIGIN').rstrip('/') in ORIGIN_ENTRIES
+
+
+def finds_beside_itself(facts):
+    entries = search_path(facts)
+    return bool(entries) and is_origin_entry(entries[0])
+
+
+def shared_wayland_problems(directory):
+    chrome = directory / 'chrome'
+    library = directory / SHARED_WAYLAND
+    shipped = library.exists() or library.is_symlink()
+    if not is_elf(chrome):
+        return [f'{SHARED_WAYLAND} ships beside a chrome that is not an ELF file'] if shipped else []
+    try:
+        facts = linking(chrome)
+    except ValueError as problem:
+        return [str(problem)]
+    if SHARED_WAYLAND not in facts.needed:
+        if shipped:
+            return [f'{SHARED_WAYLAND} ships, but chrome does not link it, so pages and the app would each load their own libwayland']
+        return []
+    problems = []
+    if not finds_beside_itself(facts):
+        found = ':'.join(search_path(facts)) or 'none'
+        problems.append(f'chrome needs {SHARED_WAYLAND}, but its RUNPATH/RPATH ({found}) does not search $ORIGIN first, so it would load the system libwayland')
+    if not library.is_file():
+        problems.append(f'chrome needs {SHARED_WAYLAND}, which is missing, so Ardia could not start even on X11')
+        return problems
+    try:
+        shared = linking(library)
+    except ValueError as problem:
+        return problems + [str(problem)]
+    if shared.soname != SHARED_WAYLAND:
+        problems.append(f'{SHARED_WAYLAND} has the SONAME {shared.soname!r}, not {SHARED_WAYLAND!r}')
+    absent = [name for name in SHARED_WAYLAND_ABI if name not in shared.exports]
+    if absent:
+        problems.append(f'{SHARED_WAYLAND} does not export {", ".join(absent)}, which the GPUI app needs')
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import glibc_baseline
+    try:
+        glibc_baseline.check(library, advice=SHARED_WAYLAND_GLIBC_ADVICE)
+    except ValueError as problem:
+        problems.append(str(problem))
+    return problems
+
+
+def check_shared_wayland(directory):
+    problems = shared_wayland_problems(directory)
+    if problems:
+        raise ValueError(f'the engine in {directory} breaks the shared libwayland contract: ' + '; '.join(problems))
 
 
 def missing(directory):
@@ -136,6 +293,7 @@ def select(directory):
         raise ValueError(f'{directory}/locales is not a directory')
     if not os.access(directory / 'chrome', os.X_OK):
         raise ValueError('chrome is not executable')
+    check_shared_wayland(directory)
     return list(REQUIRED) + [name for name in OPTIONAL if (directory / name).exists()]
 
 

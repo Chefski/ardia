@@ -95,24 +95,26 @@ def dotted(version):
     return '.'.join(str(part) for part in version)
 
 
-def required_glibc(path):
+BUILD_ADVICE = 'build it with scripts/linux/build-gpui.sh'
+
+
+def required_glibc(path, advice=BUILD_ADVICE):
     versions = []
     for _, name in version_needs(path):
         if not name.startswith('GLIBC_'):
             continue
         numeric = _NUMERIC.fullmatch(name)
         if numeric is None:
-            raise ValueError(f'{path} needs {name}, which glibc {dotted(GLIBC_BASELINE)} does not provide: '
-                             f'build it with scripts/linux/build-gpui.sh')
+            raise ValueError(f'{path} needs {name}, which glibc {dotted(GLIBC_BASELINE)} does not provide: {advice}')
         versions.append(tuple(int(part) for part in numeric.groups() if part is not None))
     return max(versions, default=None)
 
 
-def check(path, baseline=GLIBC_BASELINE):
-    needed = required_glibc(path)
+def check(path, baseline=GLIBC_BASELINE, advice=BUILD_ADVICE):
+    needed = required_glibc(path, advice)
     if needed is not None and needed > baseline:
         raise ValueError(f'{path} needs glibc {dotted(needed)}, newer than the {dotted(baseline)} the Linux packages '
-                         f'promise (RHEL 9 has 2.34): build it with scripts/linux/build-gpui.sh')
+                         f'promise (RHEL 9 has 2.34): {advice}')
 
 
 if __name__ == '__main__':

@@ -139,6 +139,21 @@ unsafe fn start(api: *const ArdiaEngineApi) -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
     let (app, host) = {
         let host = host_loop::TableLoop::from_table(&table)?;
+        ardia_app::boot::note_linux_wayland_launch(
+            gpui_platform::HostLoop::wayland_display(&*host).is_some(),
+            std::env::args_os().any(|argument| argument == "--ardia-wayland-fell-back"),
+        );
+        ardia_engine::engine_api::set_wayland_shell_resolver(|surface| {
+            gpui_platform::wayland_shell_surfaces(surface).map(|shell| {
+                ardia_engine::engine_api::WaylandShell {
+                    surface: shell.surface.as_ptr(),
+                    shell_surface: shell.xdg_surface.as_ptr(),
+                    toplevel: shell
+                        .toplevel
+                        .map_or(std::ptr::null_mut(), std::ptr::NonNull::as_ptr),
+                }
+            })
+        });
         let app = gpui_platform::attached_linux_application(host.clone())?;
         (app, host)
     };

@@ -1625,6 +1625,8 @@ fn app_window_surface(
         RawWindowHandle::Xlib(xlib) => xlib.window,
         #[cfg(target_os = "linux")]
         RawWindowHandle::Xcb(xcb) => u64::from(xcb.window.get()),
+        #[cfg(target_os = "linux")]
+        RawWindowHandle::Wayland(wayland) => wayland.surface.as_ptr() as usize as u64,
         _ => return None,
     };
     let size = window.viewport_size();

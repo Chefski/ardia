@@ -783,6 +783,19 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
   - `install.sh`.
 - **Running it.** Run the extracted `bin/ardia`. `node scripts/linux/smoke-gpui.mjs --package <tarball> --out <dir>`
   checks the layout, starts it under Xvfb and drives it over `ArdiaControl.sock`.
+  With `--wayland` it runs on a headless sway instead (`WLR_BACKENDS=headless`, `WLR_HEADLESS_OUTPUTS=1`, pixman, a private
+  `XDG_RUNTIME_DIR`, one 1280x1024 output, no Xwayland and no `DISPLAY`) and also proves the page reached the screen
+  and takes input: `grim` must find the smoke page's magenta fill covering exactly the viewport the page reports, with
+  its yellow field where the page put it (`wayland-page.png`); a click through `swaymsg seat - cursor` on the field
+  must reach the page exactly once (the smoke holds a `zwlr_virtual_pointer_v1` so the seat has a pointer), and still
+  exactly once after typing; `wtype` must type `ardiawayland42` into it exactly once; and `/proc/<pid>/maps` must show the browser process mapping only
+  the packaged `lib/ardia/libwayland-client.so.0`. It needs `sway`, `grim` and `wtype`
+  (`scripts/linux/apt-install.sh sway grim wtype`); a release fails when its engine has no shared libwayland or its `chrome` lacks the `ardia-shared-wayland-display` switch, and says which.
+- **The shared libwayland contract.** When `chrome` has `DT_NEEDED libwayland-client.so.0`, the package can't start
+  even on X11 without it, so `runtime_files.py` (and through it `package.py`, `publish-engine.sh` before and after
+  stripping, `fetch-engine.sh` and `release.sh`) requires the file, its SONAME, `$ORIGIN` as the first entry of `chrome`'s
+  RUNPATH (or RPATH when there is no RUNPATH), the client ABI the GPUI app calls exported as defined dynamic symbols, and glibc needs no newer
+  than 2.28. A file `chrome` doesn't link is refused too; an engine with neither stays valid.
   Test with a throwaway `--user-data-dir` and keep the sandbox on. The tarball has no setuid sandbox helper and the
   installed AppArmor profile does not cover a temporary extraction path, so the smoke run needs a host that lets the
   extracted `ardia` create unprivileged user namespaces. On Ubuntu 23.10 and later that means

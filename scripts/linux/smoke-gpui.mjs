@@ -2,24 +2,29 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { accessSync, chmodSync, closeSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, closeSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { deflateSync } from "node:zlib";
 
 const USAGE = `usage: node scripts/linux/smoke-gpui.mjs (--app DIR | --package FILE) --out DIR [options]
 
-Verifies a packaged Linux GPUI Ardia build end to end under Xvfb:
+Verifies a packaged Linux GPUI Ardia build end to end under Xvfb, or natively on a headless sway with --wayland:
   1. Checks the layout (the ardia browser binary, chrome in a raw build, libardia_app.so, optional Resources/Extensions/ublock, no retired ardia-ui).
   2. Launches Ardia with ARDIA_BACKGROUND=1 and a scratch ARDIA_DATA_DIR under xvfb-run.
   3. Connects to <data_dir>/ArdiaControl.sock and verifies:
      - hello (protocol 4, app Ardia, optional --expected-version)
      - status (started=true, windows>=1)
      - new_tab + list_tabs against a loopback HTTP server (title "Ardia GPUI Smoke", loading=false)
-     - the page painted: at least 40000 pixels of its solid rgb(31,161,91) on the X screen
+     - the page painted: at least 40000 pixels of its rgb(255,0,255) background on the X screen (without --wayland)
        (scripts/linux/screen_color.py reads the root window Ardia runs on)
+     - with --wayland, the page on screen: grim finds the smoke page's colour pattern filling its viewport
+       (wayland-page.png beside smoke-gpui.md), swaymsg clicks its field through the seat's cursor and the
+       page counts exactly one click, wtype types into it through a virtual keyboard and the page sees the
+       text exactly once, and the browser process maps only the packaged lib/ardia/libwayland-client.so.0
      - quit (quitting=true, clean exit code 0)
   4. Checks scratch-data/logs/launch.log for app start failures.
   When Ardia dies from a signal before opening its socket, it runs once more under gdb
@@ -35,6 +40,8 @@ Options:
   --layout-only          verify package extraction and layout only without launching Chromium
   --no-xvfb              run directly on the current DISPLAY instead of wrapping in xvfb-run; the paint check reads
                          its root window, so it needs a rootful X server (Xorg), not rootless XWayland
+  --wayland              run on a headless sway (WLR_BACKENDS=headless, pixman) with no X display, letting
+                         ardia-launch choose native Wayland; needs sway, swaymsg, grim and wtype
   --no-sandbox           pass --no-sandbox to Ardia
   --allow-unpainted      report a page that loaded but never reached the screen as WARN instead of FAIL, for an
                          engine that isn't this commit's own (Linux CI's nearest engine); a screen that can't be
@@ -48,7 +55,6 @@ Options:
 export const SOCKET_NAME = "ArdiaControl.sock";
 export const CONTROL_PROTOCOL = 4;
 export const SMOKE_TITLE = "Ardia GPUI Smoke";
-export const SMOKE_RGB = [31, 161, 91];
 export const PAINT_MIN_PIXELS = 40_000;
 export const SCREEN_COLOR = fileURLToPath(new URL("./screen_color.py", import.meta.url));
 
@@ -62,6 +68,7 @@ export function parseArgs(argv) {
     requireUbo: false,
     layoutOnly: false,
     xvfb: true,
+    wayland: false,
     noSandbox: false,
     compositor: false,
     allowUnpainted: false,
@@ -86,6 +93,7 @@ export function parseArgs(argv) {
     } else if (flag === "--require-ubo") options.requireUbo = true;
     else if (flag === "--layout-only") options.layoutOnly = true;
     else if (flag === "--no-xvfb") options.xvfb = false;
+    else if (flag === "--wayland") options.wayland = true;
     else if (flag === "--no-sandbox") options.noSandbox = true;
     else if (flag === "--compositor") options.compositor = true;
     else if (flag === "--allow-unpainted") options.allowUnpainted = true;
@@ -376,11 +384,42 @@ export function tryConnectUnix(socketPath) {
   });
 }
 
+export const PAGE_COLOR = [255, 0, 255];
+export const FIELD_COLOR = [255, 255, 0];
+export const FIELD_BOX = { x: 40, y: 40, width: 400, height: 80 };
+export const TYPED_TEXT = "ardiawayland42";
+
+const css = ([r, g, b]) => `rgb(${r}, ${g}, ${b})`;
+
+export const SMOKE_PAGE = `<!doctype html><html><head><title>${SMOKE_TITLE}</title><style>
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: ${css(PAGE_COLOR)}; }
+#field { position: fixed; left: ${FIELD_BOX.x}px; top: ${FIELD_BOX.y}px; width: ${FIELD_BOX.width}px; height: ${FIELD_BOX.height}px; box-sizing: border-box; margin: 0; padding: 0; border: 0; outline: none; background: ${css(FIELD_COLOR)}; color: ${css(FIELD_COLOR)}; caret-color: transparent; font-size: 32px; }
+</style></head><body><input id="field" autocomplete="off" spellcheck="false"><script>
+let seq = 0;
+let clicks = 0;
+const field = document.getElementById("field");
+const report = (params) => fetch("/event?" + new URLSearchParams({ ...params, seq: String(seq++) }), { cache: "no-store" }).catch(() => {});
+document.addEventListener("click", () => report({ type: "click", count: String(++clicks) }));
+field.addEventListener("focus", () => report({ type: "focus" }));
+field.addEventListener("input", () => report({ type: "input", value: field.value }));
+addEventListener("load", () => requestAnimationFrame(() => requestAnimationFrame(() => report({ type: "ready", width: String(innerWidth), height: String(innerHeight), scale: String(devicePixelRatio) }))));
+</script></body></html>`;
+
 function startSmokeServer() {
   let smokeHits = 0;
+  const events = [];
   const server = http.createServer((req, res) => {
-    if ((req.url || "").split("?")[0] === "/smoke") smokeHits += 1;
-    const body = Buffer.from(`<!doctype html><html><head><title>${SMOKE_TITLE}</title></head><body style="margin:0;background:rgb(${SMOKE_RGB.join(",")})">ok</body></html>`, "utf8");
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    if (url.pathname === "/event") {
+      const event = Object.fromEntries(url.searchParams);
+      event.seq = Number(event.seq ?? events.length);
+      events.push(event);
+      res.writeHead(204, { "Cache-Control": "no-store" });
+      res.end();
+      return;
+    }
+    if (url.pathname === "/smoke") smokeHits += 1;
+    const body = Buffer.from(SMOKE_PAGE, "utf8");
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Content-Length": body.length });
     res.end(body);
   });
@@ -391,6 +430,7 @@ function startSmokeServer() {
       resolvePromise({
         url: `http://127.0.0.1:${address.port}/smoke`,
         hits: () => smokeHits,
+        events: (type) => events.filter((event) => event.type === type).sort((a, b) => a.seq - b.seq),
         close: () =>
           new Promise((done) => {
             server.close(() => done());
@@ -405,7 +445,7 @@ export const COMPOSITED_START = fileURLToPath(new URL("./composited-start", impo
 
 export function launchCommand({ launcher, args, xvfb, compositor }) {
   const target = compositor ? [COMPOSITED_START, launcher, ...args] : [launcher, ...args];
-  return xvfb ? ["xvfb-run", ["-a", "-s", "-screen 0 1280x1024x24", ...target]] : [target[0], target.slice(1)];
+  return xvfb ? ["xvfb-run", [...XVFB_ARGS, ...target]] : [target[0], target.slice(1)];
 }
 
 export function backtraceCommand({ debuggerPath, launcher, args, xvfb, compositor }) {
@@ -424,6 +464,533 @@ export function backtraceCommand({ debuggerPath, launcher, args, xvfb, composito
     "--args", ...target, ...args,
   ];
   return launchCommand({ launcher: debuggerPath, args: gdbArgs, xvfb, compositor });
+}
+
+export const XVFB_ARGS = ["-a", "-s", "-screen 0 1280x1024x24"];
+export const SHARED_WAYLAND_LIBRARY = "libwayland-client.so.0";
+
+export function displayLaunch({ xvfb = true, wayland = null, noSandbox = false, compositor = false }, launcher, baseEnv) {
+  const env = { ...baseEnv };
+  const ardiaArgs = ["--no-onboarding"];
+  delete env.WAYLAND_SOCKET;
+  if (wayland) {
+    env.WAYLAND_DISPLAY = wayland.name;
+    env.XDG_RUNTIME_DIR = wayland.runtimeDir;
+    env.XDG_SESSION_TYPE = "wayland";
+    delete env.DISPLAY;
+    delete env.ARDIA_OZONE_PLATFORM;
+  } else {
+    env.XDG_SESSION_TYPE = "x11";
+    delete env.WAYLAND_DISPLAY;
+    ardiaArgs.push("--ozone-platform=x11");
+  }
+  if (noSandbox) ardiaArgs.push("--no-sandbox");
+  const underXvfb = xvfb && !wayland;
+  const composited = compositor && !wayland;
+  const [command, args] = wayland ? [launcher, ardiaArgs] : launchCommand({ launcher, args: ardiaArgs, xvfb: underXvfb, compositor: composited });
+  return { command, args, ardiaArgs, env, xvfb: underXvfb, compositor: composited };
+}
+
+export const SWAY_OUTPUT = { width: 1280, height: 1024 };
+const COMPOSITOR_VARIABLES = ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "SWAYSOCK", "I3SOCK"];
+
+export function swayConfig({ width, height } = SWAY_OUTPUT) {
+  return [`output * mode ${width}x${height} position 0 0 scale 1`, "xwayland disable", "default_border none", "default_floating_border none", "focus_follows_mouse no", ""].join("\n");
+}
+
+export function swayEnv(runtimeDir, base = process.env) {
+  const env = { ...base, XDG_RUNTIME_DIR: runtimeDir, WLR_BACKENDS: "headless", WLR_HEADLESS_OUTPUTS: "1", WLR_LIBINPUT_NO_DEVICES: "1", WLR_RENDERER: "pixman" };
+  for (const name of COMPOSITOR_VARIABLES) delete env[name];
+  return env;
+}
+
+export function clientEnv(sway, base = process.env) {
+  const env = { ...base, XDG_RUNTIME_DIR: sway.runtimeDir, WAYLAND_DISPLAY: sway.name, SWAYSOCK: sway.ipc };
+  delete env.DISPLAY;
+  delete env.WAYLAND_SOCKET;
+  return env;
+}
+
+function runTool(command, args, env, what, timeout = 30_000) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    let stdout = "";
+    let stderr = "";
+    const child = spawn(command, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+    const timer = setTimeout(() => child.kill("SIGKILL"), timeout);
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      rejectPromise(new Error(`${what}: ${command} could not run (${error.code ?? error.message})`));
+    });
+    child.on("close", (code, signal) => {
+      clearTimeout(timer);
+      if (code === 0) return resolvePromise(stdout);
+      const said = stderr.trim() ? `: ${stderr.trim().split(/\r?\n/).slice(-3).join(" | ")}` : "";
+      rejectPromise(new Error(`${what}: ${command} ${args.join(" ")} ${signal ? `was stopped by ${signal} after ${timeout} ms` : `exited ${code}`}${said}`));
+    });
+  });
+}
+
+export function swayOutput(text) {
+  let outputs;
+  try {
+    outputs = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const active = Array.isArray(outputs) ? outputs.filter((output) => output && output.active !== false && output.rect) : [];
+  if (active.length !== 1) return null;
+  const { x, y, width, height } = active[0].rect;
+  return [x, y, width, height].every(Number.isInteger) ? { name: active[0].name, x, y, width, height, scale: active[0].scale ?? 1 } : null;
+}
+
+export async function startSway(runtimeDir, { command = "sway", swaymsg = "swaymsg", timeoutMs = 15_000, output = SWAY_OUTPUT } = {}) {
+  mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+  chmodSync(runtimeDir, 0o700);
+  const config = join(runtimeDir, "sway.config");
+  writeFileSync(config, swayConfig(output), "utf8");
+  let log = "";
+  let exitInfo = null;
+  const proc = spawn(command, ["-c", config], { env: swayEnv(runtimeDir), detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const exited = once(proc, "exit").catch(() => {});
+  proc.stdout.setEncoding("utf8");
+  proc.stderr.setEncoding("utf8");
+  proc.stdout.on("data", (chunk) => {
+    log += chunk;
+  });
+  proc.stderr.on("data", (chunk) => {
+    log += chunk;
+  });
+  proc.on("exit", (code, signal) => {
+    exitInfo = { code, signal };
+  });
+  proc.on("error", (error) => {
+    exitInfo = exitInfo ?? { code: null, signal: null, error };
+  });
+  const stop = async () => {
+    if (exitInfo || !proc.pid) return;
+    for (const signal of ["SIGTERM", "SIGKILL"]) {
+      try {
+        process.kill(-proc.pid, signal);
+      } catch {
+        return;
+      }
+      await Promise.race([exited, new Promise((settle) => setTimeout(settle, 5_000).unref())]);
+      if (exitInfo) return;
+    }
+  };
+  const tail = () => log.trim().split(/\r?\n/).slice(-5).join(" | ");
+  const said = () => (tail() ? `: ${tail()}` : "");
+  const deadline = Date.now() + timeoutMs;
+  let lastOutput = "no output yet";
+  while (Date.now() < deadline) {
+    if (exitInfo) {
+      const why = exitInfo.error ? exitInfo.error.message : `code=${exitInfo.code}, signal=${exitInfo.signal}`;
+      throw new Error(`sway exited before serving a Wayland display (${why})${said()}`);
+    }
+    let entries = [];
+    try {
+      entries = readdirSync(runtimeDir);
+    } catch {}
+    const name = entries.find((entry) => /^wayland-\d+$/.test(entry));
+    const ipc = entries.find((entry) => /^sway-ipc\..+\.sock$/.test(entry));
+    if (name && ipc) {
+      const sway = { name, runtimeDir, ipc: join(runtimeDir, ipc), stop, log: () => log };
+      let found = null;
+      try {
+        const listed = await runTool(swaymsg, ["-s", sway.ipc, "-t", "get_outputs", "-r"], clientEnv(sway), "swaymsg", 5_000);
+        found = swayOutput(listed);
+        lastOutput = found ? `${found.width}x${found.height}` : `swaymsg listed no single active output: ${listed.trim().slice(0, 200)}`;
+      } catch (error) {
+        lastOutput = error.message.slice(0, 300);
+      }
+      if (found && found.width === output.width && found.height === output.height) return { ...sway, output: found };
+    }
+    await waitTick(100);
+  }
+  await stop();
+  throw new Error(`sway did not serve a ${output.width}x${output.height} Wayland output within ${timeoutMs} ms (${lastOutput})${said()}`);
+}
+
+function encodeWaylandArgs(args) {
+  return Buffer.concat(
+    args.map((arg) => {
+      if (typeof arg === "string") {
+        const bytes = Buffer.from(`${arg}\0`, "utf8");
+        const padded = Buffer.alloc(4 + Math.ceil(bytes.length / 4) * 4);
+        padded.writeUInt32LE(bytes.length, 0);
+        bytes.copy(padded, 4);
+        return padded;
+      }
+      const word = Buffer.alloc(4);
+      word.writeUInt32LE(arg >>> 0, 0);
+      return word;
+    }),
+  );
+}
+
+function readWaylandString(body, at) {
+  const length = body.readUInt32LE(at);
+  return { text: length ? body.toString("utf8", at + 4, at + 4 + length - 1) : null, next: at + 4 + Math.ceil(length / 4) * 4 };
+}
+
+class WaylandWire {
+  constructor(socket) {
+    this.socket = socket;
+    this.nextId = 2;
+    this.handlers = new Map();
+    this.pending = Buffer.alloc(0);
+    this.failure = null;
+    this.wake = null;
+    this.globals = new Map();
+    this.handlers.set(1, (opcode, body) => {
+      if (opcode === 0) this.fail(new Error(`the compositor sent error ${body.readUInt32LE(4)} on object ${body.readUInt32LE(0)}: ${readWaylandString(body, 8).text}`));
+    });
+    socket.on("data", (data) => this.receive(data));
+    socket.on("error", (error) => this.fail(error));
+    socket.on("close", () => this.fail(new Error("the compositor closed the Wayland connection")));
+  }
+
+  fail(error) {
+    this.failure ??= error;
+    this.wake?.();
+  }
+
+  newId(handler = () => {}) {
+    const id = this.nextId++;
+    this.handlers.set(id, handler);
+    return id;
+  }
+
+  send(objectId, opcode, args = []) {
+    const body = encodeWaylandArgs(args);
+    const header = Buffer.alloc(8);
+    header.writeUInt32LE(objectId, 0);
+    header.writeUInt32LE((((8 + body.length) << 16) | opcode) >>> 0, 4);
+    this.socket.write(Buffer.concat([header, body]));
+  }
+
+  receive(data) {
+    this.pending = Buffer.concat([this.pending, data]);
+    while (this.pending.length >= 8) {
+      const size = this.pending.readUInt32LE(4) >>> 16;
+      if (size < 8) {
+        this.fail(new Error(`the compositor sent a ${size}-byte Wayland message`));
+        this.pending = Buffer.alloc(0);
+        break;
+      }
+      if (this.pending.length < size) break;
+      const objectId = this.pending.readUInt32LE(0);
+      const opcode = this.pending.readUInt32LE(4) & 0xffff;
+      const body = this.pending.subarray(8, size);
+      this.pending = this.pending.subarray(size);
+      try {
+        this.handlers.get(objectId)?.(opcode, body);
+      } catch (error) {
+        this.fail(new Error(`a malformed Wayland message for object ${objectId}: ${error.message}`));
+      }
+    }
+    this.wake?.();
+  }
+
+  async until(test, timeoutMs, what) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      if (this.failure) throw this.failure;
+      if (test()) return;
+      const left = deadline - Date.now();
+      if (left <= 0) throw new Error(`timed out waiting for ${what}`);
+      await new Promise((done) => {
+        const timer = setTimeout(done, Math.min(left, 250));
+        this.wake = () => {
+          clearTimeout(timer);
+          done();
+        };
+      });
+      this.wake = null;
+    }
+  }
+
+  async roundtrip(timeoutMs) {
+    let done = false;
+    const callback = this.newId(() => {
+      done = true;
+    });
+    this.send(1, 0, [callback]);
+    await this.until(() => done, timeoutMs, "a Wayland roundtrip");
+    this.handlers.delete(callback);
+  }
+
+  bind(registry, name, version) {
+    const global = this.globals.get(name);
+    if (!global) throw new Error(`the compositor offers no ${name}`);
+    const id = this.newId();
+    this.send(registry, 0, [global.name, name, Math.min(version, global.version), id]);
+    return id;
+  }
+}
+
+export const VIRTUAL_POINTER_MANAGER = "zwlr_virtual_pointer_manager_v1";
+
+export async function holdVirtualPointer(sway, { timeoutMs = 10_000 } = {}) {
+  const socket = await new Promise((done, fail) => {
+    const connection = net.createConnection(join(sway.runtimeDir, sway.name));
+    const timer = setTimeout(() => {
+      connection.destroy();
+      fail(new Error(`could not give the seat a pointer: no connection to ${sway.name} within ${timeoutMs} ms`));
+    }, timeoutMs);
+    timer.unref();
+    connection.once("connect", () => {
+      clearTimeout(timer);
+      connection.removeListener("error", fail);
+      done(connection);
+    });
+    connection.once("error", (error) => {
+      clearTimeout(timer);
+      fail(error);
+    });
+  });
+  const wire = new WaylandWire(socket);
+  try {
+    const registry = wire.newId((opcode, body) => {
+      if (opcode !== 0) return;
+      const { text, next } = readWaylandString(body, 4);
+      if (!wire.globals.has(text)) wire.globals.set(text, { name: body.readUInt32LE(0), version: body.readUInt32LE(next) });
+    });
+    wire.send(1, 1, [registry]);
+    await wire.roundtrip(timeoutMs);
+    const seat = wire.bind(registry, "wl_seat", 1);
+    const manager = wire.bind(registry, VIRTUAL_POINTER_MANAGER, 1);
+    const pointer = wire.newId();
+    wire.send(manager, 0, [seat, pointer]);
+    await wire.roundtrip(timeoutMs);
+    return {
+      close() {
+        if (!socket.destroyed && !wire.failure) wire.send(pointer, 8);
+        socket.end();
+        socket.destroy();
+      },
+    };
+  } catch (error) {
+    socket.destroy();
+    throw new Error(`could not give the seat a pointer: ${error.message}`);
+  }
+}
+
+export function parsePpm(data) {
+  const fields = [];
+  let at = 0;
+  while (fields.length < 4) {
+    while (at < data.length && /\s/.test(String.fromCharCode(data[at]))) at += 1;
+    if (data[at] === 0x23) {
+      while (at < data.length && data[at] !== 0x0a) at += 1;
+      continue;
+    }
+    const start = at;
+    while (at < data.length && !/\s/.test(String.fromCharCode(data[at]))) at += 1;
+    if (start === at) throw new Error("the PPM header ends early");
+    fields.push(data.toString("latin1", start, at));
+  }
+  const [magic, width, height, max] = [fields[0], Number(fields[1]), Number(fields[2]), Number(fields[3])];
+  if (magic !== "P6" || !Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0 || max !== 255) {
+    throw new Error(`not an 8-bit binary PPM (${fields.join(" ")})`);
+  }
+  const pixels = data.subarray(at + 1, at + 1 + width * height * 3);
+  if (pixels.length !== width * height * 3) throw new Error(`the PPM holds ${pixels.length} bytes of pixels, not ${width * height * 3}`);
+  return { width, height, pixels };
+}
+
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+
+function crc32(buffer) {
+  let c = 0xffffffff;
+  for (const byte of buffer) c = CRC_TABLE[(c ^ byte) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length, 0);
+  const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(body), 0);
+  return Buffer.concat([length, body, crc]);
+}
+
+export function encodePng({ width, height, pixels }) {
+  const stride = width * 3;
+  const raw = Buffer.alloc((stride + 1) * height);
+  for (let row = 0; row < height; row += 1) pixels.copy(raw, row * (stride + 1) + 1, row * stride, (row + 1) * stride);
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), pngChunk("IHDR", header), pngChunk("IDAT", deflateSync(raw)), pngChunk("IEND", Buffer.alloc(0))]);
+}
+
+function colourBox({ width, height, pixels }, [r, g, b], tolerance = 8) {
+  let count = 0;
+  let left = width;
+  let top = height;
+  let right = -1;
+  let bottom = -1;
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const at = (y * width + x) * 3;
+      if (Math.abs(pixels[at] - r) > tolerance || Math.abs(pixels[at + 1] - g) > tolerance || Math.abs(pixels[at + 2] - b) > tolerance) continue;
+      count += 1;
+      if (x < left) left = x;
+      if (x > right) right = x;
+      if (y < top) top = y;
+      if (y > bottom) bottom = y;
+    }
+  }
+  return count ? { count, x: left, y: top, width: right - left + 1, height: bottom - top + 1 } : { count: 0 };
+}
+
+export function findPage(image, viewport) {
+  const scale = viewport.scale > 0 ? viewport.scale : 1;
+  const want = { width: Math.round(viewport.width * scale), height: Math.round(viewport.height * scale) };
+  const page = colourBox(image, PAGE_COLOR);
+  const field = colourBox(image, FIELD_COLOR);
+  const fail = (why) => ({ ok: false, why, page, field });
+  if (!page.count) return fail(`the ${image.width}x${image.height} output shows none of the page's colour, so the page frame is blank`);
+  const close = (a, b) => Math.abs(a - b) <= 2;
+  if (!close(page.width, want.width) || !close(page.height, want.height)) {
+    return fail(`the page's colour spans ${page.width}x${page.height} at (${page.x},${page.y}), not the ${want.width}x${want.height} viewport the page reported`);
+  }
+  const solid = (page.count + field.count) / (page.width * page.height);
+  if (solid < 0.98) return fail(`the page's colour covers only ${(solid * 100).toFixed(1)}% of its ${page.width}x${page.height} viewport at (${page.x},${page.y})`);
+  const expected = { x: page.x + Math.round(FIELD_BOX.x * scale), y: page.y + Math.round(FIELD_BOX.y * scale), width: Math.round(FIELD_BOX.width * scale), height: Math.round(FIELD_BOX.height * scale) };
+  if (!field.count || !["x", "y", "width", "height"].every((key) => close(field[key], expected[key]))) {
+    const seen = field.count ? `${field.width}x${field.height} at (${field.x},${field.y})` : "nowhere";
+    return fail(`the page's field is ${seen}, not ${expected.width}x${expected.height} at (${expected.x},${expected.y})`);
+  }
+  return { ok: true, page, field, solid };
+}
+
+export function libwaylandPaths(maps) {
+  const paths = new Set();
+  for (const line of maps.split("\n")) {
+    const match = /^\S+\s+\S+\s+\S+\s+\S+\s+\d+\s+(\/.*)$/.exec(line);
+    if (!match) continue;
+    const path = match[1].replace(/ \(deleted\)$/, "");
+    if (/^libwayland-client\.so(\.|$)/.test(basename(path))) paths.add(path);
+  }
+  return [...paths];
+}
+
+function readProc(procRoot, pid, name, resolveLink = false) {
+  try {
+    return resolveLink ? realpathSync(join(procRoot, String(pid), name)) : readFileSync(join(procRoot, String(pid), name), "utf8");
+  } catch {
+    return null;
+  }
+}
+
+export function checkWaylandMappings({ pids, procRoot = "/proc", chrome, library }) {
+  const chromePath = realpathSync(chrome);
+  const libraryPath = realpathSync(library);
+  const rows = [];
+  for (const pid of [...new Set(pids)].sort((a, b) => a - b)) {
+    const maps = readProc(procRoot, pid, "maps");
+    if (maps === null) continue;
+    const exe = readProc(procRoot, pid, "exe", true);
+    const cmdline = readProc(procRoot, pid, "cmdline") ?? "";
+    rows.push({ pid, chrome: exe === chromePath, browser: exe === chromePath && !/(^|[\s\0])--type=/.test(cmdline), mapped: libwaylandPaths(maps) });
+  }
+  const browsers = rows.filter((row) => row.browser);
+  if (browsers.length !== 1) throw new Error(`/proc shows ${browsers.length} browser processes running ${chromePath} among ${rows.length} readable Ardia processes, not 1`);
+  const [browser] = browsers;
+  if (browser.mapped.length !== 1 || browser.mapped[0] !== libraryPath) {
+    throw new Error(`the browser process ${browser.pid} maps ${browser.mapped.length ? browser.mapped.join(", ") : "no libwayland-client"}, not only the packaged ${libraryPath}`);
+  }
+  const strays = rows.filter((row) => row.chrome && row.mapped.some((path) => path !== libraryPath));
+  if (strays.length) throw new Error(`chrome process ${strays[0].pid} maps ${strays[0].mapped.join(", ")}, not only the packaged ${libraryPath}`);
+  return { browser, mapping: rows.filter((row) => row.mapped.length) };
+}
+
+async function waitUntil(test, timeoutMs, what, exited) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const found = test();
+    if (found) return found;
+    const exit = exited();
+    if (exit) throw new Error(`Ardia exited early (code=${exit.code}, signal=${exit.signal}) while waiting for ${what}`);
+    if (Date.now() >= deadline) throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
+    await waitTick(100);
+  }
+}
+
+export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, exited, results, tools = {} }) {
+  const env = clientEnv(sway);
+  const swaymsg = (...args) => runTool(tools.swaymsg ?? "swaymsg", ["-s", sway.ipc, ...args], env, "swaymsg");
+  const ready = await waitUntil(() => server.events("ready")[0], 20_000, "the smoke page to report its layout", exited);
+  const viewport = { width: Number(ready.width), height: Number(ready.height), scale: Number(ready.scale) || 1 };
+  const capture = join(sway.runtimeDir, "frame.ppm");
+  let image = null;
+  let frame = { ok: false, why: "grim took no frame" };
+  const frameDeadline = Date.now() + (tools.frameTimeoutMs ?? 20_000);
+  while (Date.now() < frameDeadline) {
+    rmSync(capture, { force: true });
+    await runTool(tools.grim ?? "grim", ["-t", "ppm", capture], env, "grim");
+    image = parsePpm(readFileSync(capture));
+    frame = findPage(image, viewport);
+    if (frame.ok) break;
+    await waitTick(250);
+  }
+  if (image) writeFileSync(join(outRoot, "wayland-page.png"), encodePng(image));
+  if (!frame.ok) throw new Error(`grim: ${frame.why} (wayland-page.png)`);
+  const { page, field } = frame;
+  results.push(`PASS  grim: the page's colour pattern fills its ${page.width}x${page.height} viewport at (${page.x},${page.y}) on the ${image.width}x${image.height} output, ${(frame.solid * 100).toFixed(1)}% solid (wayland-page.png)`);
+
+  const pointer = await holdVirtualPointer(sway);
+  try {
+    const x = field.x + Math.floor(field.width / 2);
+    const y = field.y + Math.floor(field.height / 2);
+    await swaymsg("seat", "-", "cursor", "set", String(x), String(y));
+    await waitTick(150);
+    await swaymsg("seat", "-", "cursor", "press", "button1");
+    await waitTick(50);
+    await swaymsg("seat", "-", "cursor", "release", "button1");
+    await waitUntil(() => server.events("click").length > 0, 10_000, "the page to count a click", exited);
+    await waitTick(500);
+    const clicks = server.events("click").length;
+    if (clicks !== 1) throw new Error(`pointer: one swaymsg click at (${x},${y}) reached the page ${clicks} times`);
+    results.push(`PASS  pointer: swaymsg clicked the page's field at (${x},${y}) through the seat's cursor and the page counted exactly 1 click`);
+
+    await runTool(tools.wtype ?? "wtype", ["-s", "1000", "-d", "30", TYPED_TEXT], env, "wtype", 60_000);
+    const typed = () => server.events("input").at(-1)?.value;
+    await waitUntil(() => typed() === TYPED_TEXT || (typed() ?? "").length > TYPED_TEXT.length, 15_000, `the page to see '${TYPED_TEXT}' typed`, exited).catch((error) => {
+      throw new Error(`keyboard: ${error.message} (it holds '${typed() ?? ""}')`);
+    });
+    await waitTick(500);
+    const inputs = server.events("input");
+    if (typed() !== TYPED_TEXT) throw new Error(`keyboard: wtype typed '${TYPED_TEXT}' once, but the field holds '${typed()}'`);
+    if (inputs.length !== TYPED_TEXT.length) throw new Error(`keyboard: wtype typed ${TYPED_TEXT.length} characters, but the page saw ${inputs.length} input events`);
+    results.push(`PASS  keyboard: wtype typed '${TYPED_TEXT}' through a virtual keyboard and the focused field holds it exactly once (${inputs.length} input events)`);
+    await waitTick(500);
+    const settledClicks = server.events("click").length;
+    if (settledClicks !== 1) throw new Error(`pointer: one swaymsg click at (${x},${y}) reached the page ${settledClicks} times by the end of the keyboard stage`);
+    results.push(`PASS  pointer: the page still counts exactly 1 click after the keyboard stage settled`);
+  } finally {
+    pointer.close();
+  }
+
+  const library = join(runtime, SHARED_WAYLAND_LIBRARY);
+  const { browser, mapping } = checkWaylandMappings({ pids: pids(), procRoot: tools.procRoot ?? "/proc", chrome: browserIn(runtime) ?? join(runtime, BUILT_BROWSER), library });
+  results.push(`PASS  /proc maps: the browser process ${browser.pid} maps only the packaged ${SHARED_WAYLAND_LIBRARY} (${mapping.length} Ardia processes map a libwayland-client, all chrome ones this copy)`);
 }
 
 export function crashedBeforeSocket(exitInfo) {
@@ -576,6 +1143,10 @@ export function watchProcessFamily(rootPid, { marker = null, everyMs = 500, tabl
   const anyAlive = () => livingMembers().length > 0;
   return {
     note,
+    pids() {
+      note();
+      return livingMembers().map((row) => row.pid);
+    },
     async stop(graceMs = 5_000) {
       clearInterval(timer);
       const soft = Date.now() + graceMs;
@@ -761,7 +1332,7 @@ export function sampleScreenWithX11(display) {
   if (!display?.DISPLAY) throw new Error("no X display found for Ardia");
   const env = { ...process.env, DISPLAY: display.DISPLAY };
   if (display.XAUTHORITY) env.XAUTHORITY = display.XAUTHORITY;
-  const res = spawnSync("python3", ["-I", SCREEN_COLOR, "--display", display.DISPLAY, "--rgb", SMOKE_RGB.join(",")], { encoding: "utf8", env, timeout: 20_000 });
+  const res = spawnSync("python3", ["-I", SCREEN_COLOR, "--display", display.DISPLAY, "--rgb", PAGE_COLOR.join(",")], { encoding: "utf8", env, timeout: 20_000 });
   if (res.error) throw res.error;
   if (res.status !== 0) throw new Error((res.stderr || `screen_color.py exited ${res.status}`).trim());
   return JSON.parse(res.stdout);
@@ -787,7 +1358,7 @@ export function paintVerdict(paint, allowUnpainted) {
   if (paint.error) {
     throw new Error(`could not read the X screen to check the page painted: ${paint.error.message} (screen_color.py reads the root window of a rootful X server such as Xvfb or Xorg, not rootless XWayland)`);
   }
-  const seen = `${paint.sample.matched} px of rgb(${SMOKE_RGB.join(",")}) on the ${paint.sample.width}x${paint.sample.height} screen`;
+  const seen = `${paint.sample.matched} px of rgb(${PAGE_COLOR.join(",")}) on the ${paint.sample.width}x${paint.sample.height} screen`;
   if (paint.painted) return `PASS  page painted -> ${seen}`;
   const missing = `the loaded page never reached the screen: ${seen}, need ${PAINT_MIN_PIXELS}`;
   if (allowUnpainted) return `WARN  ${missing} (allowed by --allow-unpainted)`;
@@ -813,6 +1384,8 @@ export async function runSmoke(options) {
   let connected = false;
   let quitSent = false;
   let exited = null;
+  let sway = null;
+  let swayRuntime = null;
   const stdoutPath = join(outRoot, "stdout.log");
   const stderrPath = join(outRoot, "stderr.log");
   const summaryPath = join(outRoot, "smoke-gpui.md");
@@ -833,17 +1406,26 @@ export async function runSmoke(options) {
       return { ok: true, results };
     }
 
+    if (options.wayland) {
+      if (!existsSync(join(layout.runtime, SHARED_WAYLAND_LIBRARY))) {
+        throw new Error(`'${layout.runtime}' has no ${SHARED_WAYLAND_LIBRARY}, so this engine can't run pages natively on Wayland`);
+      }
+      swayRuntime = mkdtempSync(join(tmpdir(), "ardia-sway-"));
+      sway = await startSway(swayRuntime, { command: options.sway ?? "sway", swaymsg: options.swaymsg ?? "swaymsg" });
+      results.push(`PASS  headless sway serving ${sway.name} on a ${sway.output.width}x${sway.output.height} output (${sway.output.name ?? "headless"}), with no X display`);
+    }
+
     seedSession(dataDir);
     server = await startSmokeServer();
 
-    const env = { ...process.env, ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: dataDir, RUST_LOG: "info", XDG_SESSION_TYPE: "x11", [RUN_MARKER]: randomUUID() };
-    delete env.WAYLAND_DISPLAY;
-    const ardiaArgs = ["--no-onboarding", "--ozone-platform=x11"];
-    if (options.noSandbox) ardiaArgs.push("--no-sandbox");
+    const baseEnv = { ...process.env, ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: dataDir, RUST_LOG: "info", [RUN_MARKER]: randomUUID() };
+    const { command, args, ardiaArgs, env, xvfb, compositor } = displayLaunch(
+      { xvfb: options.xvfb, wayland: sway, noSandbox: options.noSandbox, compositor: options.compositor },
+      layout.launcher,
+      baseEnv,
+    );
 
-    const [command, args] = launchCommand({ launcher: layout.launcher, args: ardiaArgs, xvfb: options.xvfb, compositor: options.compositor });
-
-    launch = { launcher: layout.launcher, args: ardiaArgs, env, cwd: layout.runtime, xvfb: options.xvfb, compositor: options.compositor };
+    launch = { launcher: layout.launcher, args: ardiaArgs, env, cwd: layout.runtime, xvfb, compositor };
     proc = spawn(command, args, {
       cwd: layout.runtime,
       env,
@@ -936,12 +1518,17 @@ export async function runSmoke(options) {
     }
     results.push(`PASS  new_tab + list_tabs -> loaded ${loadedTab.id} (${loadedTab.url}, title='${loadedTab.title}', hits=${server.hits()}, total tabs=${tabs.length})`);
 
-    const display = options.xvfb
-      ? xDisplayOf(markedEnvirons(env[RUN_MARKER]), process.env)
-      : { DISPLAY: process.env.DISPLAY ?? "", XAUTHORITY: process.env.XAUTHORITY ?? "" };
-    const paint = await waitForPaint(display, options.sampleScreen ?? sampleScreenWithX11, Date.now() + (options.paintSeconds ?? 30) * 1000);
-    if (exitInfo) throw new Error(`Ardia exited early (code=${exitInfo.code}, signal=${exitInfo.signal}) while the smoke checked its page painted`);
-    results.push(paintVerdict(paint, options.allowUnpainted));
+    if (sway) {
+      const tools = { swaymsg: options.swaymsg, grim: options.grim, wtype: options.wtype, procRoot: options.procRoot, frameTimeoutMs: options.frameTimeoutMs };
+      await verifyWaylandPage({ sway, server, outRoot, runtime: layout.runtime, pids: () => (family ? family.pids() : []), exited: () => exitInfo, results, tools });
+    } else {
+      const display = options.xvfb
+        ? xDisplayOf(markedEnvirons(env[RUN_MARKER]), process.env)
+        : { DISPLAY: process.env.DISPLAY ?? "", XAUTHORITY: process.env.XAUTHORITY ?? "" };
+      const paint = await waitForPaint(display, options.sampleScreen ?? sampleScreenWithX11, Date.now() + (options.paintSeconds ?? 30) * 1000);
+      if (exitInfo) throw new Error(`Ardia exited early (code=${exitInfo.code}, signal=${exitInfo.signal}) while the smoke checked its page painted`);
+      results.push(paintVerdict(paint, options.allowUnpainted));
+    }
 
     if (info.handsOff && basename(info.chrome) === PACKAGED_BROWSER) {
       rmSync(join(dataDir, "Chromium", "SingletonSocket"), { force: true });
@@ -1003,6 +1590,10 @@ export async function runSmoke(options) {
       if (/app start failed/i.test(text)) throw new Error("launch.log recorded an app start failure");
     }
     results.push("PASS  no app start failure in launch.log");
+    if (sway) {
+      if (/starting again on X11/.test(stderrText)) throw new Error("the app host fell back to X11 instead of running on Wayland");
+      results.push(`PASS  pages ran natively on Wayland (${sway.name})`);
+    }
     return { ok: true, results };
   } catch (error) {
     results.push(`FAIL  ${error.message}`);
@@ -1032,6 +1623,18 @@ export async function runSmoke(options) {
       if (client) client.close();
       if (family) await family.stop();
       if (server) await server.close().catch(() => {});
+      try {
+        if (sway) {
+          try {
+            writeFileSync(join(outRoot, "sway.log"), sway.log(), "utf8");
+          } catch (error) {
+            results.push(`INFO  could not write sway.log: ${error.message}`);
+          }
+          await sway.stop();
+        }
+      } finally {
+        if (swayRuntime) rmSync(swayRuntime, { recursive: true, force: true });
+      }
       if (scratch) {
         try {
           rmSync(scratch, { recursive: true, force: true });

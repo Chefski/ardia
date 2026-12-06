@@ -16,7 +16,7 @@ function executable(path, body) {
   chmodSync(path, 0o755);
 }
 
-function launch(t, args, { command = "data", env = {}, folder = null, installed = "script", status = 0, flatpak = false, namespaces = true, appLibrary = false, setup = null } = {}) {
+function launch(t, args, { command = "data", env = {}, folder = null, installed = "script", status = 0, flatpak = false, namespaces = true, appLibrary = false, sharedWayland = false, setup = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), "ardia-launch-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const runtime = join(root, "lib/ardia");
@@ -31,6 +31,7 @@ function launch(t, args, { command = "data", env = {}, folder = null, installed 
   chmodSync(join(runtime, "ardia-launch"), 0o755);
   executable(join(runtime, "ardia"), 'printf "browser %s\\n" "$@"');
   if (appLibrary) writeFileSync(join(runtime, "libardia_app.so"), "so");
+  if (sharedWayland) writeFileSync(join(runtime, "libwayland-client.so.0"), "so");
   const homes = { data: join(root, "data/ardia/cli"), own: join(root, "own"), home: join(root, "home/.local/share/ardia/cli") };
   if (command) {
     const installedCommand = join(homes[command], "9.9.9/bin/ardia");
@@ -156,16 +157,46 @@ test("inside another app's Flatpak the launcher starts the browser itself, not t
   assert.deepEqual(launch(t, ["--version"], { flatpak: true, env: { FLATPAK_ID: "org.gnome.Builder" }, command: null }), ["browser --version"]);
 });
 
-test("with the GPUI app library the browser runs on X11 unless a platform was chosen", (t) => {
+const SHARED = ["browser --ardia-shared-wayland-display", "browser --ozone-platform=wayland"];
+const WAYLAND_SESSION = { WAYLAND_DISPLAY: "wayland-0", XDG_SESSION_TYPE: "wayland" };
+
+test("with the GPUI app library and no Wayland session the browser runs on X11 unless a platform was chosen", (t) => {
   assert.deepEqual(launch(t, ["https://example.com"], { appLibrary: true }), ["browser --ozone-platform=x11", "browser https://example.com"]);
-  assert.deepEqual(launch(t, ["--ozone-platform=wayland"], { appLibrary: true }), ["browser --ozone-platform=wayland"]);
+  assert.deepEqual(launch(t, ["https://example.com"], { appLibrary: true, sharedWayland: true }), ["browser --ozone-platform=x11", "browser https://example.com"]);
+  assert.deepEqual(launch(t, ["--ozone-platform=wayland"], { appLibrary: true }), SHARED);
+  assert.deepEqual(launch(t, ["--ozone-platform=x11"], { appLibrary: true, sharedWayland: true, env: WAYLAND_SESSION }), ["browser --ozone-platform=x11"]);
   assert.deepEqual(launch(t, ["https://example.com"], { appLibrary: true, flatpak: true, env: { FLATPAK_ID: "dev.ardia.Ardia" } }), ["cobalt --ozone-platform=x11", "cobalt https://example.com"]);
   assert.deepEqual(launch(t, ["https://example.com"]), ["browser https://example.com"]);
 });
 
+test("on a Wayland session an engine that ships its shared libwayland runs pages natively on Wayland", (t) => {
+  assert.deepEqual(launch(t, ["https://example.com"], { appLibrary: true, sharedWayland: true, env: WAYLAND_SESSION }), [...SHARED, "browser https://example.com"]);
+  assert.deepEqual(launch(t, [], { appLibrary: true, sharedWayland: true, env: { WAYLAND_DISPLAY: "wayland-1" } }), SHARED);
+  assert.deepEqual(
+    launch(t, ["https://example.com"], { appLibrary: true, sharedWayland: true, flatpak: true, env: { ...WAYLAND_SESSION, FLATPAK_ID: "dev.ardia.Ardia" } }),
+    ["cobalt --ardia-shared-wayland-display", "cobalt --ozone-platform=wayland", "cobalt https://example.com"],
+  );
+  assert.deepEqual(launch(t, ["https://example.com"], { sharedWayland: true, env: WAYLAND_SESSION }), ["browser https://example.com"]);
+});
+
+test("a Wayland session stays on X11 when the engine has no shared libwayland or the session says it is X11", (t) => {
+  assert.deepEqual(launch(t, [], { appLibrary: true, env: WAYLAND_SESSION }), ["browser --ozone-platform=x11"]);
+  assert.deepEqual(launch(t, [], { appLibrary: true, sharedWayland: true, env: { WAYLAND_DISPLAY: "wayland-0", XDG_SESSION_TYPE: "x11" } }), ["browser --ozone-platform=x11"]);
+  assert.deepEqual(launch(t, [], { appLibrary: true, sharedWayland: true, env: { WAYLAND_DISPLAY: "" } }), ["browser --ozone-platform=x11"]);
+});
+
+test("ARDIA_OZONE_PLATFORM chooses the platform when no switch does, and anything else it says is ignored", (t) => {
+  const app = { appLibrary: true, sharedWayland: true };
+  assert.deepEqual(launch(t, [], { ...app, env: { ...WAYLAND_SESSION, ARDIA_OZONE_PLATFORM: "x11" } }), ["browser --ozone-platform=x11"]);
+  assert.deepEqual(launch(t, [], { ...app, env: { ARDIA_OZONE_PLATFORM: "wayland" } }), SHARED);
+  assert.deepEqual(launch(t, ["--ozone-platform=x11"], { ...app, env: { ARDIA_OZONE_PLATFORM: "wayland" } }), ["browser --ozone-platform=x11"]);
+  assert.deepEqual(launch(t, [], { ...app, env: { ...WAYLAND_SESSION, ARDIA_OZONE_PLATFORM: "headless" } }), SHARED);
+  assert.deepEqual(launch(t, [], { ...app, env: { ARDIA_OZONE_PLATFORM: "Wayland" } }), ["browser --ozone-platform=x11"]);
+});
+
 test("switches after -- are positional, so they choose no platform and don't count as --no-sandbox", (t) => {
   assert.deepEqual(launch(t, ["--", "--ozone-platform=wayland"], { appLibrary: true }), ["browser --ozone-platform=x11", "browser --", "browser --ozone-platform=wayland"]);
-  assert.deepEqual(launch(t, ["--ozone-platform=wayland", "--", "page"], { appLibrary: true }), ["browser --ozone-platform=wayland", "browser --", "browser page"]);
+  assert.deepEqual(launch(t, ["--ozone-platform=wayland", "--", "page"], { appLibrary: true }), [...SHARED, "browser --", "browser page"]);
   assert.deepEqual(launch(t, ["--", "--no-sandbox"], { command: null }), ["browser --", "browser --no-sandbox"]);
 });
 
@@ -321,4 +352,20 @@ test("the last --ardia-shell wins, as Chromium reads switches", (t) => {
   assert.ok(adopted(launch(t, ["--ardia-shell=webui", "--ardia-shell"], { appLibrary: true, setup: installed })));
   assert.ok(adopted(launch(t, ["--ardia-shell=webui", " -ardia-shell "], { appLibrary: true, setup: installed })));
   assert.ok(!adopted(launch(t, ["--ardia-shell", "--ardia-shell=webui"], { appLibrary: true, setup: installed })));
+});
+
+test("an inherited WAYLAND_SOCKET fd is a Wayland session even without WAYLAND_DISPLAY", (t) => {
+  const app = { appLibrary: true, sharedWayland: true };
+  assert.deepEqual(launch(t, [], { ...app, env: { WAYLAND_SOCKET: "3" } }), SHARED);
+  assert.deepEqual(launch(t, ["https://example.com"], { ...app, env: { WAYLAND_SOCKET: "12", XDG_SESSION_TYPE: "wayland" } }), [...SHARED, "browser https://example.com"]);
+  assert.deepEqual(launch(t, [], { ...app, env: { WAYLAND_SOCKET: "3", WAYLAND_DISPLAY: "" } }), SHARED);
+});
+
+test("a WAYLAND_SOCKET that isn't a plain fd number, an X11 session, or no shared libwayland keeps the browser on X11", (t) => {
+  const app = { appLibrary: true, sharedWayland: true };
+  for (const socket of ["", "wayland-0", "3x", "-1", " 3", "٣"]) {
+    assert.deepEqual(launch(t, [], { ...app, env: { WAYLAND_SOCKET: socket } }), ["browser --ozone-platform=x11"], JSON.stringify(socket));
+  }
+  assert.deepEqual(launch(t, [], { ...app, env: { WAYLAND_SOCKET: "3", XDG_SESSION_TYPE: "x11" } }), ["browser --ozone-platform=x11"]);
+  assert.deepEqual(launch(t, [], { appLibrary: true, env: { WAYLAND_SOCKET: "3" } }), ["browser --ozone-platform=x11"]);
 });

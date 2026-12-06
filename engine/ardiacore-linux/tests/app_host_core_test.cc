@@ -36,7 +36,10 @@ void TestAbiLayoutAndSelection() {
   static_assert(offsetof(ArdiaEngineApi, setQuestionHandler) == 88);
   static_assert(offsetof(ArdiaEngineApi, setDisplayDispatch) == 96);
   static_assert(sizeof(ArdiaEngineDisplay) == 24);
-  static_assert(sizeof(ArdiaEngineWindowSurface) == 32);
+  static_assert(sizeof(ArdiaEngineWindowSurface) == 48);
+  static_assert(offsetof(ArdiaEngineWindowSurface, nativeShellSurface) ==
+                ARDIA_ENGINE_WINDOW_SURFACE_V1_SIZE);
+  static_assert(offsetof(ArdiaEngineWindowSurface, nativeToplevel) == 40);
 
   ArdiaEngineApi v1 = {};
   v1.version = 1;
@@ -195,8 +198,24 @@ void TestWindowSurfaceAndAttachedWindows() {
   assert(ValidateWindowSurface(&surface, ARDIA_ENGINE_SURFACE_WAYLAND,
                                &fake_display) == ARDIA_ENGINE_ERROR_BAD_ARGUMENT);
   surface.nativeDisplay = &fake_display;
+  surface.windowHandle = reinterpret_cast<uintptr_t>(surface.nativeSurface);
   assert(ValidateWindowSurface(&surface, ARDIA_ENGINE_SURFACE_WAYLAND,
+                               &fake_display) == ARDIA_ENGINE_ERROR_BAD_ARGUMENT);
+  int fake_shell = 3;
+  surface.nativeShellSurface = &fake_shell;
+  assert(ValidateWindowSurface(&surface, ARDIA_ENGINE_SURFACE_WAYLAND,
+                               &fake_display) == ARDIA_ENGINE_OK);
+  assert(ValidateWindowSurface(&surface, ARDIA_ENGINE_SURFACE_WAYLAND,
+                               nullptr) == ARDIA_ENGINE_ERROR_UNSUPPORTED);
+  assert(ValidateWindowSurface(&surface, ARDIA_ENGINE_SURFACE_X11,
                                &fake_display) == ARDIA_ENGINE_ERROR_UNSUPPORTED);
+  surface.windowHandle = 0x02400001u;
+  assert(ValidateWindowSurface(&surface, ARDIA_ENGINE_SURFACE_WAYLAND,
+                               &fake_display) == ARDIA_ENGINE_ERROR_BAD_ARGUMENT);
+  surface.windowHandle = reinterpret_cast<uintptr_t>(surface.nativeSurface);
+  surface.size = ARDIA_ENGINE_WINDOW_SURFACE_V1_SIZE;
+  assert(ValidateWindowSurface(&surface, ARDIA_ENGINE_SURFACE_WAYLAND,
+                               &fake_display) == ARDIA_ENGINE_ERROR_BAD_ARGUMENT);
 
   AttachedWindows attached;
   assert(attached.Count() == 0);

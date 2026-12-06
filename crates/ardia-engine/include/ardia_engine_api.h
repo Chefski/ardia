@@ -39,6 +39,8 @@ extern "C" {
 #define ARDIA_ENGINE_SURFACE_X11 2u
 #define ARDIA_ENGINE_SURFACE_WAYLAND 3u
 
+#define ARDIA_ENGINE_WINDOW_SURFACE_V1_SIZE 32u
+
 #define ARDIA_APP_START_OK 0
 
 #define ARDIA_APP_ABI_VERSION_SYMBOL "ArdiaAppAbiVersion"
@@ -73,6 +75,8 @@ typedef struct ArdiaEngineWindowSurface {
   uint64_t windowHandle;
   void *nativeDisplay;
   void *nativeSurface;
+  void *nativeShellSurface;
+  void *nativeToplevel;
 } ArdiaEngineWindowSurface;
 
 typedef struct ArdiaEngineApi {
@@ -109,9 +113,11 @@ ARDIA_STATIC_ASSERT(offsetof(ArdiaEngineApi, setDisplayDispatch) == 96, "setDisp
 ARDIA_STATIC_ASSERT(sizeof(ArdiaEngineApi) == 104, "the v2 table is 104 bytes");
 ARDIA_STATIC_ASSERT(sizeof(ArdiaEngineDisplay) == 24, "ArdiaEngineDisplay is 24 bytes");
 ARDIA_STATIC_ASSERT(offsetof(ArdiaEngineDisplay, nativeDisplay) == 16, "nativeDisplay follows name");
-ARDIA_STATIC_ASSERT(sizeof(ArdiaEngineWindowSurface) == 32, "ArdiaEngineWindowSurface is 32 bytes");
+ARDIA_STATIC_ASSERT(sizeof(ArdiaEngineWindowSurface) == 48, "ArdiaEngineWindowSurface is 48 bytes");
 ARDIA_STATIC_ASSERT(offsetof(ArdiaEngineWindowSurface, windowHandle) == 8, "windowHandle follows kind");
-ARDIA_STATIC_ASSERT(offsetof(ArdiaEngineWindowSurface, nativeSurface) == 24, "nativeSurface is the last field");
+ARDIA_STATIC_ASSERT(offsetof(ArdiaEngineWindowSurface, nativeSurface) == 24, "nativeSurface follows nativeDisplay");
+ARDIA_STATIC_ASSERT(offsetof(ArdiaEngineWindowSurface, nativeShellSurface) == ARDIA_ENGINE_WINDOW_SURFACE_V1_SIZE, "the shell surface follows the v1 fields");
+ARDIA_STATIC_ASSERT(offsetof(ArdiaEngineWindowSurface, nativeToplevel) == 40, "nativeToplevel is the last field");
 #endif
 
 #ifdef __cplusplus

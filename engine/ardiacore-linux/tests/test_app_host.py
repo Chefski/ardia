@@ -350,7 +350,7 @@ Log("stop_fn_(now)", 'x', 1'000);
         show = host[host.index('base::DictValue ShowTab('):host.index('base::DictValue CloseTab(')]
         self.assertIn('window && !window->IsVisible()) {\n      window->ShowInactive();', show)
         self.assertNotIn('->Show()', show)
-        placement = show.index('if (has_frame && !hosted.app_owned_placement) {')
+        placement = show.index('if (has_frame && (!hosted.app_owned_placement || IsRunningOnWayland())) {')
         placement_end = show.index('hosted.parent = parent;', placement)
         self.assertLess(placement_end, show.index('ShowInactive()'))
         self.assertLess(show.index('ShowInactive()'), show.index('NoteTabShownByHost(contents, true);'))

@@ -33,7 +33,7 @@ pub use crate::engine_api::{
 use crate::engine_api::{
     ARDIA_ENGINE_ERROR_BAD_ARGUMENT, ARDIA_ENGINE_ERROR_STOPPING, ARDIA_ENGINE_ERROR_UNSUPPORTED,
     ARDIA_ENGINE_ERROR_WRONG_THREAD, ARDIA_ENGINE_OK, ARDIA_ENGINE_SURFACE_WIN32,
-    ARDIA_ENGINE_SURFACE_X11, ArdiaEngineWindowSurface,
+    ARDIA_ENGINE_SURFACE_X11, ArdiaEngineWindowSurface, resolve_wayland_shell,
 };
 
 #[path = "desktop_ops.rs"]
@@ -542,11 +542,18 @@ impl DesktopTransport for ApiTransport {
         let (Some(attach), Some(_)) = (self.api.attach_window, self.api.detach_window) else {
             return Ok(());
         };
-        let kind = match self.backend {
-            EngineBackend::Linux => ARDIA_ENGINE_SURFACE_X11,
-            _ => ARDIA_ENGINE_SURFACE_WIN32,
+        let surface = match (self.backend, self.api.wayland_display()) {
+            (EngineBackend::Linux, Some(display)) => {
+                let shell = resolve_wayland_shell(window_handle).ok_or_else(|| {
+                    EngineError::bad_argument("the Wayland window has no xdg_surface to host pages")
+                })?;
+                ArdiaEngineWindowSurface::wayland(display, shell)
+            }
+            (EngineBackend::Linux, None) => {
+                ArdiaEngineWindowSurface::new(ARDIA_ENGINE_SURFACE_X11, window_handle)
+            }
+            _ => ArdiaEngineWindowSurface::new(ARDIA_ENGINE_SURFACE_WIN32, window_handle),
         };
-        let surface = ArdiaEngineWindowSurface::new(kind, window_handle);
         let status = catch_unwind(AssertUnwindSafe(|| unsafe { attach(&surface) }))
             .map_err(|_| EngineError::failed("the engine failed while attaching the window"))?;
         surface_status(status)

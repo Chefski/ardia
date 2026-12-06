@@ -205,13 +205,26 @@ if [[ -z "${BREAKPAD_DUMP_LOCATION:-}" ]]; then
   done
 fi
 
+wayland_socket='^[0123456789]+$'
+wayland_session() {
+  [[ -n "${WAYLAND_DISPLAY:-}" || "${WAYLAND_SOCKET:-}" =~ $wayland_socket ]] || return 1
+  [[ "${XDG_SESSION_TYPE:-wayland}" != x11 && -f "$here/libwayland-client.so.0" ]]
+}
+
 if [[ -f "$here/libardia_app.so" ]]; then
   platform_chosen=""
   for argument in "$@"; do
     [[ "$argument" == -- ]] && break
-    [[ "$argument" == --ozone-platform=* ]] && platform_chosen=1
+    [[ "$argument" == --ozone-platform=* ]] && platform_chosen="${argument#--ozone-platform=}"
   done
-  [[ -n "$platform_chosen" ]] || set -- --ozone-platform=x11 "$@"
+  if [[ -z "$platform_chosen" ]]; then
+    case "${ARDIA_OZONE_PLATFORM:-}" in
+      x11 | wayland) platform_chosen="$ARDIA_OZONE_PLATFORM" ;;
+      *) if wayland_session; then platform_chosen=wayland; else platform_chosen=x11; fi ;;
+    esac
+    set -- "--ozone-platform=$platform_chosen" "$@"
+  fi
+  [[ "$platform_chosen" == wayland ]] && set -- --ardia-shared-wayland-display "$@"
 fi
 for argument in "$@"; do
   [[ "$argument" == -- ]] && break

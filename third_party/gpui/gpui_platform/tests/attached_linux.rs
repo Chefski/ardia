@@ -420,9 +420,8 @@ mod linux_host {
         }
         let error = gpui_linux::attached_linux_platform(Rc::new(PollLoop::default()))
             .err()
-            .expect("attached mode refuses a session without X11");
-        assert!(error.to_string().contains("#5077 L5"), "{error:#}");
-        assert_eq!(error.to_string(), ATTACHED_NEEDS_X11);
+            .expect("attached mode refuses a session with neither X11 nor a host Wayland display");
+        assert_eq!(error.to_string(), ATTACHED_NEEDS_X11, "{error:#}");
         unsafe {
             std::env::set_var("DISPLAY", display);
             match wayland {

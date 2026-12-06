@@ -381,6 +381,10 @@ impl LinuxPlatform {
     }
 
     pub(crate) fn new_attached(host: Rc<dyn HostLoop>) -> anyhow::Result<Rc<Self>> {
+        #[cfg(feature = "wayland")]
+        if let Some(display) = host.wayland_display() {
+            return Self::new_attached_wayland(host, display);
+        }
         if !cfg!(feature = "x11") {
             return Err(anyhow!(ATTACHED_NEEDS_X11));
         }
@@ -388,8 +392,48 @@ impl LinuxPlatform {
         environment.wayland_display = None;
         let backend = select_backend(WindowingModes::X11, &environment)
             .ok_or_else(|| anyhow!(ATTACHED_NEEDS_X11))?;
-        let platform = Rc::new_cyclic(|this| {
-            let mut platform = Self::new(WindowingModes::X11 | WindowingModes::HEADLESS);
+        let platform = Self::attached_shell(host, WindowingModes::X11 | WindowingModes::HEADLESS);
+        let startup = platform
+            .startup_environment
+            .borrow_mut()
+            .take()
+            .unwrap_or_default();
+        let connection = platform
+            .connect(backend, &environment, startup)
+            .context("connecting the attached GPUI platform to X11")?;
+        platform.replace_connection(connection);
+        platform.watch_host_loop()?;
+        Ok(platform)
+    }
+
+    #[cfg(feature = "wayland")]
+    fn new_attached_wayland(
+        host: Rc<dyn HostLoop>,
+        display: crate::linux::HostWaylandDisplay,
+    ) -> anyhow::Result<Rc<Self>> {
+        let environment = GraphicalEnvironment::detect();
+        let platform = Self::attached_shell(host.clone(), WindowingModes::WAYLAND);
+        let startup = platform
+            .startup_environment
+            .borrow_mut()
+            .take()
+            .unwrap_or_default();
+        let connection = crate::linux::WaylandConnection::attach(
+            platform.loop_handle.clone(),
+            platform.common.clone(),
+            &environment,
+            crate::linux::WaylandSourceKind::Host(host, display),
+            startup.activation_token,
+        )
+        .context("connecting the attached GPUI platform to the host's Wayland display")?;
+        platform.replace_connection(DisplayConnection::Wayland(connection));
+        platform.watch_host_loop()?;
+        Ok(platform)
+    }
+
+    fn attached_shell(host: Rc<dyn HostLoop>, modes: WindowingModes) -> Rc<Self> {
+        Rc::new_cyclic(|this| {
+            let mut platform = Self::new(modes);
             platform.common.borrow_mut().host_driven = true;
             let event_loop = platform.event_loop.borrow_mut().take();
             let fd = event_loop
@@ -406,18 +450,7 @@ impl LinuxPlatform {
                 quit: Cell::new(AttachedQuit::Idle),
             });
             platform
-        });
-        let startup = platform
-            .startup_environment
-            .borrow_mut()
-            .take()
-            .unwrap_or_default();
-        let connection = platform
-            .connect(backend, &environment, startup)
-            .context("connecting the attached GPUI platform to X11")?;
-        platform.replace_connection(connection);
-        platform.watch_host_loop()?;
-        Ok(platform)
+        })
     }
 
     fn watch_host_loop(&self) -> anyhow::Result<()> {
@@ -474,6 +507,12 @@ impl LinuxPlatform {
         let drain_queued_events = self.common.borrow().after_runnable.clone();
         if let Some(drain_queued_events) = drain_queued_events {
             drain_queued_events();
+        }
+        #[cfg(feature = "wayland")]
+        if let Ok(connection) = self.connection.try_borrow()
+            && let DisplayConnection::Wayland(connection) = &*connection
+        {
+            connection.flush_host_display();
         }
         self.apply_pending_mode();
         if attached.suspended.get() {
@@ -653,7 +692,7 @@ impl LinuxPlatform {
                         loop_handle,
                         common,
                         environment,
-                        startup.wayland_socket,
+                        crate::linux::WaylandSourceKind::Socket(startup.wayland_socket),
                         activation_token,
                     )?,
                 ))

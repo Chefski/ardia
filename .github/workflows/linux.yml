@@ -289,6 +289,14 @@ jobs:
             if grep -aqs 'ArdiaAppStart' "$dir/chrome"; then
               has_loader=true
             fi
+            has_wayland_lib=false
+            if [ -f "$dir/libwayland-client.so.0" ]; then
+              has_wayland_lib=true
+            fi
+            has_wayland_switch=false
+            if grep -aqs 'ardia-shared-wayland-display' "$dir/chrome"; then
+              has_wayland_switch=true
+            fi
             exact=false
             if python3 -I scripts/linux/runtime_files.py serves --engine "$dir" --key "${{ steps.engine-key.outputs.tree }}"; then
               exact=true
@@ -296,6 +304,8 @@ jobs:
             printf '%s\n' "$dir" >"$work/engine.dir"
             printf '%s\n' "$has_loader" >"$work/engine.loader"
             printf '%s\n' "$exact" >"$work/engine.exact"
+            printf '%s\n' "$has_wayland_lib" >"$work/engine.wayland-lib"
+            printf '%s\n' "$has_wayland_switch" >"$work/engine.wayland-switch"
           ) >"$work/engine.log" 2>&1 &
           engine_pid=$!
           pull_pids=()
@@ -327,6 +337,12 @@ jobs:
           engine_dir=$(cat "$work/engine.dir")
           has_loader=$(cat "$work/engine.loader")
           engine_exact=$(cat "$work/engine.exact")
+          has_wayland_lib=$(cat "$work/engine.wayland-lib")
+          has_wayland_switch=$(cat "$work/engine.wayland-switch")
+          has_wayland=false
+          if [ "$has_wayland_lib" = true ] && [ "$has_wayland_switch" = true ]; then
+            has_wayland=true
+          fi
           {
             echo "app_lib=$app_lib"
             echo "plugin_host=$plugin_host"
@@ -335,8 +351,11 @@ jobs:
             echo "engine_dir=$engine_dir"
             echo "has_loader=$has_loader"
             echo "engine_exact=$engine_exact"
+            echo "has_wayland_lib=$has_wayland_lib"
+            echo "has_wayland_switch=$has_wayland_switch"
+            echo "has_wayland=$has_wayland"
           } >> "$GITHUB_OUTPUT"
-          echo "Linux engine: $engine_dir (libardia_app.so loader: $has_loader, this commit's own engine: $engine_exact)"
+          echo "Linux engine: $engine_dir (libardia_app.so loader: $has_loader, this commit's own engine: $engine_exact, native Wayland: $has_wayland)"
       - name: Package and verify Linux GPUI release
         id: release-build
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.RELEASE_MODE == 'true' }}
@@ -408,6 +427,34 @@ jobs:
           node scripts/linux/smoke-gpui.mjs "${smoke_args[@]}"
           if [ -f "$RUNNER_TEMP/smoke-gpui/smoke-gpui.md" ]; then
             cat "$RUNNER_TEMP/smoke-gpui/smoke-gpui.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Smoke test GPUI on native Wayland
+        id: smoke-wayland
+        if: ${{ !cancelled() && (steps.ci-package.outcome == 'success' || steps.release-build.outcome == 'success') && steps.build.outputs.has_loader == 'true' }}
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.build.outputs.has_wayland }}" != true ]; then
+            missing=()
+            if [ "${{ steps.build.outputs.has_wayland_lib }}" != true ]; then
+              missing+=("the shared libwayland-client.so.0")
+            fi
+            if [ "${{ steps.build.outputs.has_wayland_switch }}" != true ]; then
+              missing+=("the ardia-shared-wayland-display switch in chrome")
+            fi
+            missing_text=$(printf '%s and ' "${missing[@]}")
+            missing_text=${missing_text% and }
+            if [ "$RELEASE_MODE" = true ]; then
+              echo "::error::the Linux engine at ${{ steps.build.outputs.engine_dir }} lacks $missing_text, so a release can't run pages natively on Wayland (#6716)"
+              exit 1
+            fi
+            echo "::notice::the nearest published Linux engine lacks $missing_text (#6716); skipping the native Wayland smoke until the #6716 engine is published"
+            exit 0
+          fi
+          scripts/linux/apt-install.sh sway grim wtype
+          node scripts/linux/smoke-gpui.mjs --wayland --package "$RUNNER_TEMP/linux/Ardia-$VERSION-linux-x64.tar.xz" --out "$RUNNER_TEMP/smoke-gpui-wayland" --expected-version "$VERSION" --require-ubo
+          if [ -f "$RUNNER_TEMP/smoke-gpui-wayland/smoke-gpui.md" ]; then
+            sed 's/^### Linux GPUI smoke$/### Linux GPUI smoke (native Wayland)/' "$RUNNER_TEMP/smoke-gpui-wayland/smoke-gpui.md" >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Widevine DRM check (tarball)
         id: drm
@@ -528,7 +575,7 @@ jobs:
         with:
           path: apps/browser/build-ardiacore/prebuilt-linux-x86_64
           key: engine-linux-x64-v3-${{ steps.engine-key.outputs.tree }}-${{ hashFiles('packages/ardiacore/prebuilt-engines-linux.tsv') }}
-      - if: ${{ env.RELEASE_MODE == 'true' && steps.release-build.outcome == 'success' }}
+      - if: ${{ env.RELEASE_MODE == 'true' && steps.release-build.outcome == 'success' && steps.smoke-wayland.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: linux
@@ -563,6 +610,7 @@ jobs:
             ${{ runner.temp }}/smoke-gpui/stdout.log
             ${{ runner.temp }}/smoke-gpui/stderr.log
             ${{ runner.temp }}/smoke-gpui/crash-backtrace.log
+            ${{ runner.temp }}/smoke-gpui-wayland
             ${{ runner.temp }}/smoke-gpui/scratch-data/logs
             ${{ runner.temp }}/drm
             ${{ runner.temp }}/linux/*.log
