@@ -158,10 +158,11 @@ impl Scene {
             return;
         };
         let mut backings = Vec::new();
+        let outermost = self.open_groups.is_empty();
         let natives = natives
             .into_iter()
             .map(|native| match native {
-                GroupNative::Glass(region) if alpha > 0. => {
+                GroupNative::Glass(region) if outermost && alpha > 0. => {
                     match scene.lifted_backing_of(&region) {
                         Some(backing) => {
                             backings.push(backing);
@@ -252,10 +253,10 @@ impl Scene {
     }
 
     fn lifted_backing_of(&self, region: &LiquidGlassRegion) -> Option<LiftedGlassBacking> {
-        if let Some(lifted) = self.lifted_glass_backing(region.id) {
-            return Some(*lifted);
+        if self.lifted_glass.contains(&region.id) {
+            return None;
         }
-        let (color, under) = self.paint_beneath(region.order, region.visible_bounds())?;
+        let (color, under) = self.uniform_paint_beneath(region.order, region.visible_bounds())?;
         Some(LiftedGlassBacking {
             id: region.id,
             color,
@@ -280,13 +281,16 @@ impl Scene {
     }
 
     pub(super) fn backs_glass_in_open_group(&self, visible: Bounds<ScaledPixels>) -> bool {
-        self.open_groups.last().is_some_and(|innermost| {
-            innermost.scene.queued_underlay_steps(visible).is_empty()
-                && innermost
-                    .scene
-                    .paint_beneath(DrawOrder::MAX, visible)
-                    .is_some()
-        })
+        match &*self.open_groups {
+            [only] => {
+                only.scene.queued_underlay_steps(visible).is_empty()
+                    && only
+                        .scene
+                        .uniform_paint_beneath(DrawOrder::MAX, visible)
+                        .is_some()
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn frost_over_group_paint(
@@ -529,11 +533,9 @@ impl Scene {
             );
             match native.clone() {
                 GroupNative::Glass(region) => {
-                    let region = LiquidGlassRegion { order, ..region };
-                    if backings.iter().any(|backing| backing.id == region.id) {
-                        self.cut_out_liquid_glass(&region);
-                    }
-                    self.liquid_glass_regions.push(region)
+                    self.lifted_glass.push(region.id);
+                    self.liquid_glass_regions
+                        .push(LiquidGlassRegion { order, ..region })
                 }
                 GroupNative::Effect(region) => self
                     .visual_effect_regions
@@ -1087,37 +1089,36 @@ mod tests {
         scene.pop_group();
     }
 
-    fn composite(paint_beneath: f32, card_alpha: f32, scene: &Scene) -> [f32; 3] {
+    fn metal_group_composite(paint_beneath: f32, card_alpha: f32, scene: &Scene) -> [f32; 3] {
         let tile = scene
             .liquid_glass_regions
             .iter()
             .find(|region| region.id == 7)
             .expect("the tile stays native glass");
-        let shown = tile.alpha;
-        let erased_beneath = scene
+        let erased_before_card = scene
             .native_views
             .iter()
-            .filter(|view| view.order == tile.order && view.bounds.intersects(&tile.bounds))
+            .filter(|view| {
+                view.order < scene.groups[0].order && view.bounds.intersects(&tile.bounds)
+            })
             .map(|view| view.opacity)
             .fold(0., f32::max);
-        let erased_in_card = scene.groups[0]
-            .content
-            .borrow()
+        let content = scene.groups[0].content.borrow();
+        let mask = content
             .native_views
             .iter()
+            .filter(|view| view.bounds.intersects(&tile.bounds))
             .map(|view| view.opacity)
             .fold(0., f32::max);
+        let covered = 1. - mask;
+        let group_erase = card_alpha * (covered + mask).clamp(0., 1.);
+        let paint_left = paint_beneath * (1. - erased_before_card) * (1. - group_erase);
+        let card_left = card_alpha * covered;
+        let through = 1. - (paint_left + card_left);
         let native_beneath = 1. - paint_beneath;
+        let shown = tile.alpha;
         let view = shown / (shown + native_beneath - shown * native_beneath);
-        let paint_left = paint_beneath * (1. - erased_beneath);
-        let card_left = card_alpha * (1. - erased_in_card);
-        let metal = card_left + (1. - card_left) * paint_left;
-        let through = 1. - metal;
-        [
-            (1. - card_left) * paint_left,
-            through * (1. - view),
-            through * view,
-        ]
+        [paint_left, through * (1. - view), through * view]
     }
 
     #[test]
@@ -1149,7 +1150,8 @@ mod tests {
                         .all(|quad| quad.bounds == square(0., 40.)),
                     "no frost is painted on the card"
                 );
-                let [beneath, page, glass] = composite(paint_beneath, card_alpha, &scene);
+                let [beneath, page, glass] =
+                    metal_group_composite(paint_beneath, card_alpha, &scene);
                 let close = |a: f32, b: f32| (a - b).abs() < 1e-5;
                 assert!(
                     close(beneath, (1. - card_alpha) * paint_beneath),
@@ -1170,6 +1172,101 @@ mod tests {
         card_with_tile(&mut settled, 1., tile_alpha);
         settled.finish();
         assert_eq!(settled.liquid_glass_regions[0].alpha, 1.);
+    }
+
+    #[test]
+    fn a_glass_on_a_card_inside_another_fading_group_is_frost() {
+        for intervening in [false, true] {
+            let mut scene = Scene::default();
+            scene.push_group(0.5);
+            if intervening {
+                scene.insert_primitive(quad_at(0., 0., 40., 10., crate::blue()));
+            }
+            card_with_tile(&mut scene, 0.5, 0.6);
+            scene.pop_group();
+            scene.finish();
+            assert!(scene.liquid_glass_regions.is_empty(), "{intervening}");
+            assert!(scene.lifted_glass_backings.is_empty(), "{intervening}");
+        }
+    }
+
+    #[test]
+    fn uneven_paint_between_the_card_and_its_glass_keeps_the_glass_frost() {
+        let lifted = |paint: &dyn Fn(&mut Scene)| {
+            let mut scene = Scene::default();
+            scene.push_group(0.5);
+            scene.insert_primitive(opaque(0., 40.));
+            paint(&mut scene);
+            scene.insert_liquid_glass_with_fallback(
+                LiquidGlassRegion {
+                    alpha: 0.6,
+                    ..glass(5.)
+                },
+                vec![Primitive::Quad(opaque(5., 10.))],
+            );
+            scene.pop_group();
+            scene.finish();
+            scene
+                .liquid_glass_regions
+                .iter()
+                .any(|region| region.id == 7)
+        };
+        assert!(lifted(&|_| {}));
+        assert!(lifted(&|scene| {
+            scene.insert_primitive(quad_at(0., 0., 40., 10., crate::blue().opacity(0.5)))
+        }));
+        assert!(!lifted(&|scene| {
+            scene.insert_primitive(quad_at(8., 0., 4., 10., crate::blue().opacity(0.5)))
+        }));
+        assert!(!lifted(&|scene| {
+            scene.insert_primitive(crate::Quad {
+                border_widths: crate::Edges::all(ScaledPixels(2.)),
+                border_color: crate::blue(),
+                ..quad_at(6., 0., 30., 10., crate::transparent_black())
+            })
+        }));
+        assert!(!lifted(&|scene| {
+            let mut wedge = crate::PathBuilder::fill();
+            wedge.move_to(point(px(6.), px(1.)));
+            wedge.line_to(point(px(12.), px(1.)));
+            wedge.line_to(point(px(6.), px(8.)));
+            wedge.close();
+            scene.insert_primitive(crate::PaintedPath::new(
+                wedge.build().expect("a wedge"),
+                1.,
+                ContentMask {
+                    bounds: Bounds {
+                        origin: point(px(0.), px(0.)),
+                        size: size(px(40.), px(10.)),
+                    },
+                },
+                crate::blue().into(),
+            ))
+        }));
+        assert!(!lifted(&|scene| {
+            scene.insert_primitive(crate::MonochromeSprite {
+                order: 0,
+                animation: crate::scene::SpriteAnimationId::NONE,
+                tile: crate::AtlasTile {
+                    texture_id: crate::AtlasTextureId {
+                        index: 0,
+                        kind: crate::AtlasTextureKind::Monochrome,
+                    },
+                    tile_id: crate::TileId(0),
+                    padding: 0,
+                    bounds: Bounds {
+                        origin: point(crate::DevicePixels(0), crate::DevicePixels(0)),
+                        size: size(crate::DevicePixels(4), crate::DevicePixels(4)),
+                    },
+                },
+                bounds: square(7., 4.),
+                content_mask: ContentMask {
+                    bounds: square(0., 40.),
+                },
+                color: crate::blue(),
+                transformation: crate::TransformationMatrix::unit(),
+            })
+        }));
     }
 
     #[test]

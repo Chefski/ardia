@@ -159,6 +159,7 @@ struct CardGlass {
     backings: Vec<Option<gpui::Rgba>>,
     plate: Option<gpui::Rgba>,
     on_tiles: usize,
+    group_alpha: Option<f32>,
 }
 
 fn card_glass(browser: &Browser, cx: &mut TestAppContext, card: Bounds<Pixels>) -> CardGlass {
@@ -184,6 +185,7 @@ fn card_glass(browser: &Browser, cx: &mut TestAppContext, card: Bounds<Pixels>) 
             .filter(|region| on_card(region.bounds))
             .collect::<Vec<_>>();
         CardGlass {
+            group_alpha: group.map(|group| group.alpha),
             native: tiles.iter().map(|region| region.alpha).collect(),
             shown: tiles
                 .iter()
@@ -302,14 +304,17 @@ fn the_hover_cards_tiles_stay_native_glass_on_the_card_through_the_whole_fade(
         assert!(waited < 2000, "the card shows once the pointer rests");
     };
     let mut fading_in = Vec::new();
-    for _ in 0..12 {
-        step(cx, &browser, 15);
+    let mut waited = 0;
+    loop {
         let glass = card_glass(&browser, cx, card);
-        let paint = card_paint(&browser, cx, card);
-        if paint.group_alpha.is_none() {
-            break;
+        match glass.group_alpha {
+            None => break,
+            Some(alpha) if alpha > 0.0 => fading_in.push(glass),
+            Some(_) => {}
         }
-        fading_in.push(glass);
+        step(cx, &browser, 15);
+        waited += 15;
+        assert!(waited < 1000, "the card settles: {fading_in:?}");
     }
     step(cx, &browser, 400);
     let rest = card_glass(&browser, cx, card);
@@ -346,20 +351,26 @@ fn the_hover_cards_tiles_stay_native_glass_on_the_card_through_the_whole_fade(
     );
     visual.run_until_parked();
     let mut fading_out = Vec::new();
+    let mut leaving = false;
     let mut waited = 0;
     loop {
         step(cx, &browser, 15);
         waited += 15;
-        let paint = card_paint(&browser, cx, card);
-        if paint.group_alpha.is_some() {
-            fading_out.push(card_glass(&browser, cx, card));
-        } else if !fading_out.is_empty() {
-            break;
+        let glass = card_glass(&browser, cx, card);
+        match glass.group_alpha {
+            Some(alpha) => {
+                leaving = true;
+                if alpha > 0.0 {
+                    fading_out.push(glass);
+                }
+            }
+            None if leaving => break,
+            None => {}
         }
         assert!(waited < 1500, "the card leaves once the pointer is gone");
     }
     let mut last_shown = 1.0;
-    for glass in fading_out.iter().filter(|glass| !glass.native.is_empty()) {
+    for glass in &fading_out {
         assert_backed_native_tiles(glass, &rest, "fade out");
         let shown = glass.shown[0];
         assert!(
@@ -369,17 +380,7 @@ fn the_hover_cards_tiles_stay_native_glass_on_the_card_through_the_whole_fade(
         last_shown = shown;
     }
     assert!(
-        fading_out
-            .iter()
-            .filter(|glass| !glass.native.is_empty())
-            .count()
-            >= 2,
-        "fade out: the tiles leave as native glass: {fading_out:?}"
-    );
-    assert!(
-        fading_out
-            .iter()
-            .all(|glass| glass.on_tiles == rest.on_tiles),
-        "fade out: no frame swaps a tile to frost: {fading_out:?}"
+        fading_out.len() >= 2,
+        "fade out: the tiles leave as native glass over several frames: {fading_out:?}"
     );
 }

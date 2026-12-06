@@ -107,6 +107,7 @@ pub struct Scene {
     adopted_native_views: Vec<PaintNativeView>,
     pub native_holes: Vec<(DrawOrder, Bounds<ScaledPixels>)>,
     pub lifted_glass_backings: Vec<LiftedGlassBacking>,
+    lifted_glass: Vec<u64>,
     attached_in_order: Vec<PaintNativeView>,
     animations: Vec<SpriteAnimation>,
     paint_transform: Option<PaintTransform>,
@@ -140,6 +141,7 @@ impl Scene {
         self.adopted_native_views.clear();
         self.native_holes.clear();
         self.lifted_glass_backings.clear();
+        self.lifted_glass.clear();
         self.attached_in_order.clear();
         self.animations.clear();
         self.paint_transform = None;
@@ -579,11 +581,6 @@ impl Scene {
             PrimitiveKind::NativeView,
             PrimitiveKind::Surface,
         );
-        self.cut_out_liquid_glass(&region);
-        self.liquid_glass_regions.push(region);
-    }
-
-    fn cut_out_liquid_glass(&mut self, region: &LiquidGlassRegion) {
         let content_mask = ContentMask {
             bounds: region.content_mask,
         };
@@ -603,6 +600,7 @@ impl Scene {
                 ));
             }
         }
+        self.liquid_glass_regions.push(region);
     }
 
     pub fn attached_native_views(&self) -> impl DoubleEndedIterator<Item = &PaintNativeView> {

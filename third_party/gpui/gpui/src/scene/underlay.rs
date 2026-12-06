@@ -65,6 +65,117 @@ impl Scene {
         below: DrawOrder,
         visible: Bounds<ScaledPixels>,
     ) -> Option<(Rgba, Bounds<ScaledPixels>)> {
+        self.solid_paint_beneath(below, visible)
+            .map(|(color, shown, _, _)| (color, shown))
+    }
+
+    pub(super) fn uniform_paint_beneath(
+        &self,
+        below: DrawOrder,
+        visible: Bounds<ScaledPixels>,
+    ) -> Option<(Rgba, Bounds<ScaledPixels>)> {
+        let (color, shown, base, base_index) = self.solid_paint_beneath(below, visible)?;
+        let base_quad = &self.quads[base_index];
+        let piece_of_base = |quad: &Quad| {
+            quad.order == base
+                && quad.bounds == base_quad.bounds
+                && quad.background == base_quad.background
+        };
+        let within = |order: DrawOrder, bounds: Bounds<ScaledPixels>| {
+            order <= below && bounds.intersects(&visible)
+        };
+        let reaches =
+            |order: DrawOrder, bounds: Bounds<ScaledPixels>| order >= base && within(order, bounds);
+        let quads_uniform = self
+            .quads
+            .iter()
+            .enumerate()
+            .filter(|(index, quad)| {
+                !is_invisible(quad)
+                    && (quad.order > base || (quad.order == base && *index >= base_index))
+                    && within(quad.order, clipped(quad.bounds, quad.content_mask.bounds))
+            })
+            .all(|(_, quad)| {
+                border_clear_of(quad, visible)
+                    && (piece_of_base(quad) || fills_uniformly(quad, visible))
+            });
+        let shadows = self.shadows.iter().any(|shadow| {
+            !shadow.color.is_transparent()
+                && !paints_only_a_tail(shadow)
+                && shadow.order > base
+                && within(
+                    shadow.order,
+                    clipped(shadow.bounds, shadow.content_mask.bounds),
+                )
+        });
+        let paths = self.paths.iter().any(|path| {
+            !path.paint.color.is_transparent()
+                && reaches(
+                    path.order,
+                    clipped(path.bounds, path.paint.content_mask.bounds),
+                )
+        });
+        let underlines = self.underlines.iter().any(|underline| {
+            !underline.color.is_transparent()
+                && reaches(
+                    underline.order,
+                    clipped(underline.bounds, underline.content_mask.bounds),
+                )
+        });
+        let monochrome = self.monochrome_sprites.iter().any(|sprite| {
+            let drawn = if sprite.animation == SpriteAnimationId::NONE {
+                sprite.transformation.transform_bounds(sprite.bounds)
+            } else {
+                sprite.content_mask.bounds
+            };
+            !sprite.color.is_transparent()
+                && reaches(sprite.order, clipped(drawn, sprite.content_mask.bounds))
+        });
+        let subpixel = self.subpixel_sprites.iter().any(|sprite| {
+            !sprite.color.is_transparent()
+                && reaches(
+                    sprite.order,
+                    clipped(
+                        sprite.transformation.transform_bounds(sprite.bounds),
+                        sprite.content_mask.bounds,
+                    ),
+                )
+        });
+        let polychrome = self.polychrome_sprites.iter().any(|sprite| {
+            sprite.opacity > 0.
+                && reaches(
+                    sprite.order,
+                    clipped(sprite.bounds, sprite.content_mask.bounds),
+                )
+        });
+        let surfaces = self.surfaces.iter().any(|surface| {
+            reaches(
+                surface.order,
+                clipped(surface.bounds, surface.content_mask.bounds),
+            )
+        });
+        let groups = self.groups.iter().any(|group| {
+            group.alpha > 0.
+                && reaches(group.order, group.bounds)
+                && group.content.borrow().paints_within(visible)
+        });
+        (quads_uniform
+            && !(shadows
+                || paths
+                || underlines
+                || monochrome
+                || subpixel
+                || polychrome
+                || surfaces
+                || groups))
+            .then_some((color, shown))
+    }
+
+    fn solid_paint_beneath(
+        &self,
+        below: DrawOrder,
+        visible: Bounds<ScaledPixels>,
+    ) -> Option<(Rgba, Bounds<ScaledPixels>, DrawOrder, usize)> {
         if visible.is_empty() {
             return None;
         }
@@ -123,7 +234,11 @@ impl Scene {
                 Some(union.map_or(*mask, |union| union.union(mask)))
             })
             .map_or(start.bounds, |union| clipped(start.bounds, union));
-        Some((color, shown))
+        let start_index = self
+            .quads
+            .iter()
+            .position(|quad| std::ptr::eq(quad, *start))?;
+        Some((color, shown, *start_order, start_index))
     }
 
     pub(super) fn underlay_steps(
@@ -1185,6 +1300,34 @@ fn paints_only_a_tail(shadow: &Shadow) -> bool {
 
 fn clipped(bounds: Bounds<ScaledPixels>, mask: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {
     bounds.intersect(&mask)
+}
+
+fn fills_uniformly(quad: &Quad, visible: Bounds<ScaledPixels>) -> bool {
+    quad.background.tag == BackgroundTag::Solid
+        && encloses(quad.content_mask.bounds, visible)
+        && rounded_contains(quad.bounds, quad.corner_radii, visible)
+}
+
+fn border_clear_of(quad: &Quad, visible: Bounds<ScaledPixels>) -> bool {
+    let border = quad.border_widths;
+    if quad.border_color.is_transparent()
+        || [border.top, border.right, border.bottom, border.left]
+            .iter()
+            .all(|width| width.0 <= 0.)
+    {
+        return true;
+    }
+    let inner = Bounds::from_corners(
+        point(
+            quad.bounds.left() + border.left,
+            quad.bounds.top() + border.top,
+        ),
+        point(
+            quad.bounds.right() - border.right,
+            quad.bounds.bottom() - border.bottom,
+        ),
+    );
+    !inner.is_empty() && rounded_contains(inner, quad.corner_radii, visible)
 }
 
 fn is_invisible(quad: &Quad) -> bool {
