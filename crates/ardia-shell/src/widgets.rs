@@ -1,0 +1,162 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use gpui::{AnyElement, App, ElementId, SharedString, Window};
+use serde_json::Value as JsonValue;
+
+use crate::engine::{HandlerId, ViewId};
+use crate::host_module::is_identifier;
+use crate::runtime::EventSink;
+use crate::style::{CompiledStyle, ThemePalette};
+
+pub const STANDARD_WIDGETS: &[&str] = &[
+    "TextInput",
+    "LiquidGlass",
+    "VirtualList",
+    "Markdown",
+    "TabViewport",
+    "NativeSlot",
+    "DockArea",
+    "WebView",
+];
+
+#[derive(Clone)]
+pub struct WidgetEmitter {
+    sink: EventSink,
+    generation: u64,
+    events: Arc<[(SharedString, HandlerId)]>,
+}
+
+impl WidgetEmitter {
+    pub(crate) fn new(
+        sink: EventSink,
+        generation: u64,
+        events: &[(SharedString, HandlerId)],
+    ) -> Self {
+        Self {
+            sink,
+            generation,
+            events: events.into(),
+        }
+    }
+
+    pub fn listens(&self, event: &str) -> bool {
+        self.events.iter().any(|(name, _)| name.as_ref() == event)
+    }
+
+    pub fn emit(&self, event: &str, payload: &JsonValue) -> bool {
+        match self.events.iter().find(|(name, _)| name.as_ref() == event) {
+            Some((_, handler)) => self.sink.send(self.generation, *handler, payload),
+            None => false,
+        }
+    }
+}
+
+pub struct WidgetContext<'a> {
+    pub view: ViewId,
+    pub id: ElementId,
+    pub props: &'a JsonValue,
+    pub style: Option<&'a CompiledStyle>,
+    pub palette: &'a ThemePalette,
+    pub emitter: WidgetEmitter,
+}
+
+impl WidgetContext<'_> {
+    pub fn prop_str(&self, name: &str) -> Option<&str> {
+        self.props.get(name)?.as_str()
+    }
+
+    pub fn prop_f64(&self, name: &str) -> Option<f64> {
+        self.props
+            .get(name)?
+            .as_f64()
+            .filter(|value| value.is_finite())
+    }
+
+    pub fn prop_bool(&self, name: &str) -> Option<bool> {
+        self.props.get(name)?.as_bool()
+    }
+}
+
+pub trait NativeWidget: Send + Sync + 'static {
+    fn props_type(&self) -> &str {
+        "Record<string, unknown>"
+    }
+
+    fn events(&self) -> &[(&'static str, &'static str)] {
+        &[]
+    }
+
+    fn doc(&self) -> Option<&str> {
+        None
+    }
+
+    fn render(&self, cx: WidgetContext<'_>, window: &mut Window, app: &mut App) -> AnyElement;
+}
+
+#[derive(Default, Clone)]
+pub struct NativeWidgetRegistry {
+    widgets: BTreeMap<SharedString, Arc<dyn NativeWidget>>,
+    slots: BTreeMap<SharedString, Arc<dyn NativeWidget>>,
+}
+
+impl NativeWidgetRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(&mut self, name: &str, widget: Arc<dyn NativeWidget>) -> Result<(), String> {
+        let starts_upper = name.chars().next().is_some_and(|c| c.is_ascii_uppercase());
+        if !is_identifier(name) || !starts_upper {
+            return Err(format!(
+                "widget name {name:?} must be a capitalised JavaScript identifier"
+            ));
+        }
+        if self.widgets.contains_key(name) {
+            return Err(format!("widget {name:?} is registered twice"));
+        }
+        self.widgets
+            .insert(SharedString::from(name.to_owned()), widget);
+        Ok(())
+    }
+
+    pub fn with(mut self, name: &str, widget: Arc<dyn NativeWidget>) -> Result<Self, String> {
+        self.register(name, widget)?;
+        Ok(self)
+    }
+
+    pub fn register_slot(
+        &mut self,
+        name: &str,
+        content: Arc<dyn NativeWidget>,
+    ) -> Result<(), String> {
+        if name.is_empty() || name.len() > 128 || name.chars().any(char::is_whitespace) {
+            return Err(format!("slot name {name:?} is not valid"));
+        }
+        self.slots
+            .insert(SharedString::from(name.to_owned()), content);
+        Ok(())
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Arc<dyn NativeWidget>> {
+        self.widgets.get(name)
+    }
+
+    pub fn slot(&self, name: &str) -> Option<&Arc<dyn NativeWidget>> {
+        self.slots.get(name)
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.widgets.keys().map(|name| name.as_ref())
+    }
+
+    pub fn slot_names(&self) -> impl Iterator<Item = &str> {
+        self.slots.keys().map(|name| name.as_ref())
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Arc<dyn NativeWidget>)> {
+        self.widgets
+            .iter()
+            .map(|(name, widget)| (name.as_ref(), widget))
+    }
+}

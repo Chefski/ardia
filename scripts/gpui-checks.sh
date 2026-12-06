@@ -32,7 +32,7 @@ export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null
 . "$repo/scripts/lib/current-copy.sh"
 refuse_old_copy "$0"
 cd "$repo"
-all_crates=(ardia-app ardia-app-host ardia-state ardia-engine ardia-ui ardia-theme ardia-telemetry ardia-profile)
+all_crates=(ardia-app ardia-app-host ardia-state ardia-engine ardia-ui ardia-theme ardia-telemetry ardia-profile ardia-shell)
 rust_inputs=(crates third_party/gpui Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml clippy.toml)
 
 package_flags() {

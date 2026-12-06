@@ -24,7 +24,7 @@ for arg in "$@"; do
 done
 
 crates=(
-  ardia-theme ardia-state ardia-engine ardia-ui ardia-app ardia-telemetry ardia-profile
+  ardia-theme ardia-state ardia-engine ardia-ui ardia-app ardia-telemetry ardia-profile ardia-shell
   ardia-crypto ardia-ffi ardia-import-core ardia-import-ffi ardia-sync-core ardia-sync-vectors
   ardia-update-core ardia-update-ffi ardia-shell-migration ardia-apple-ffi
 )

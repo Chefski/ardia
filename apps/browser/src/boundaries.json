@@ -3661,6 +3661,50 @@
     "crates/ardia-app/src/live/oauth.rs#pub fn is_google_callback_address"
    ],
    "detected": false
-  }
+  },
+ {
+  "id": "shell-wire:snapshot",
+  "source": "plugin",
+  "guard": "A plugin view's render output reaches Rust as a flat preorder JSON wire. Snapshot::from_wire parses it with serde and builds the arena iteratively (no recursion), keeps at most 96 levels, 50,000 nodes and 64 KiB per text or key, drops children a node falsely claims or a leaf carries, and fails the view (inline error card) on anything unreadable. The materializer bounds-checks every node and style index, only follows children whose index is larger than their parent's, and catches a native widget's panic into a placeholder",
+  "checks": [
+   "crates/ardia-shell/src/snapshot.rs#pub fn from_wire",
+   "crates/ardia-shell/src/materialize.rs#pub fn build",
+   "crates/ardia-shell/tests/chaos.rs#malformed_snapshots_and_panicking_widgets_materialize_totally",
+   "crates/ardia-shell/tests/chaos.rs#hostile_lengths_and_extreme_nesting_never_panic"
+  ],
+  "detected": false
+ },
+ {
+  "id": "shell-style:classes",
+  "source": "plugin",
+  "guard": "Class strings and fluent style calls compile through one parser that drops non-finite numbers, clamps lengths to plus or minus 100,000 px, sizes, padding, gaps, radii and borders to zero or more, colours to the unit range, opacity to 0..1 and line-clamp to 1,000, and caches at most 8,192 distinct strings",
+  "checks": [
+   "crates/ardia-shell/src/style.rs#pub fn compile",
+   "crates/ardia-shell/src/style.rs#hostile_values_clamp_or_drop_and_never_panic"
+  ],
+  "detected": false
+ },
+ {
+  "id": "shell-loader:module-path",
+  "source": "plugin",
+  "guard": "Module specifiers resolve only to the built-in ardia/ui modules, declared host modules, or paths under the plugin's source root: normalize refuses empty, backslash, NUL, drive-colon and root-escaping specifiers, and DirectorySource refuses '.', '..', '~' and separator-bearing components",
+  "checks": [
+   "crates/ardia-shell/src/loader.rs#pub fn normalize",
+   "crates/ardia-shell/src/loader.rs#directory_source_refuses_escapes"
+  ],
+  "detected": false
+ },
+ {
+  "id": "shell-host:call",
+  "source": "plugin",
+  "guard": "A plugin's host calls route only to exports its imported host module declared (a misspelled import fails at link time); arguments must parse as one JSON array, a panicking host function becomes a JavaScript error, and every async call is answered once, with a rejection if the host drops it. Each JS turn runs under a 100 ms watchdog and a per-runtime heap limit on its own worker thread",
+  "checks": [
+   "crates/ardia-shell/src/host_module.rs#pub fn call_sync",
+   "crates/ardia-shell/src/host_module.rs#pub fn call_async",
+   "crates/ardia-shell/tests/shell.rs#misspelled_host_imports_fail_at_link_time",
+   "crates/ardia-shell/tests/chaos.rs#an_infinite_render_loop_is_interrupted_and_the_runtime_recovers"
+  ],
+  "detected": false
+ }
  ]
 }

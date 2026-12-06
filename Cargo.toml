@@ -9,6 +9,7 @@ members = [
   "crates/ardia-app-host",
   "crates/ardia-telemetry",
   "crates/ardia-profile",
+  "crates/ardia-shell",
   "third_party/gpui/gpui",
   "third_party/gpui/gpui_macos",
   "third_party/gpui/gpui_platform",

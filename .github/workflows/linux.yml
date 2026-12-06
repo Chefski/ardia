@@ -7,6 +7,7 @@ on:
       - "crates/ardia-app-host/**"
       - "crates/ardia-engine/**"
       - "crates/ardia-profile/**"
+      - "crates/ardia-shell/**"
       - "crates/ardia-state/**"
       - "crates/ardia-telemetry/**"
       - "crates/ardia-theme/**"
