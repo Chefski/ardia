@@ -98,6 +98,15 @@ impl Arrangement {
             | Action::GroupTabs { tabs, .. }
             | Action::RemoveFromGroups { tabs }
             | Action::AddToTileFolder { tabs, .. } => tabs.first().and_then(tab),
+            Action::LeaveTileFolder { tabs } => tabs.first().and_then(tab),
+            Action::DropTabsInProfile {
+                tabs,
+                profile: target,
+                ..
+            } => tabs
+                .first()
+                .and_then(tab)
+                .filter(|(_, profile)| profile == target),
             Action::AddToGroup { group: id, .. }
             | Action::DropIntoGroup { group: id, .. }
             | Action::Ungroup { group: id }

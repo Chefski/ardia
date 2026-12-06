@@ -5,7 +5,7 @@ use ardia_state::arrangement::Arrangement;
 use ardia_state::closed::ClosedEntry;
 use ardia_state::tabs::is_new_tab_url;
 use ardia_state::windows::WindowKind;
-use ardia_state::{BrowserState, EntryId, TabId};
+use ardia_state::{BrowserState, EntryId, TabId, WindowId};
 use ardia_ui::primitives::text_editing::{FieldEditState, focused_field};
 
 use crate::coordinator::AppCoordinator;
@@ -150,6 +150,13 @@ impl KeyHistory {
             }
         }
         self.redo.push(Redoable::Close(reopened));
+    }
+}
+
+fn in_window(step: &Action, window: Option<&WindowId>) -> bool {
+    match step {
+        Action::Rearrange { from, .. } => Some(&from.window) == window,
+        _ => true,
     }
 }
 
@@ -309,7 +316,12 @@ impl AppCoordinator {
 
     pub fn undo_or_reopen_closed_tab(&self) {
         let state = self.store().snapshot();
-        let move_back = self.key_history.lock().next_move_back(&state);
+        let front = crate::menu_bridge::focused_window(&state);
+        let move_back = self
+            .key_history
+            .lock()
+            .next_move_back(&state)
+            .filter(|step| in_window(step, front.as_ref()));
         let can_step = move_back.is_some() || self.command_enabled("reopenClosedTab", None);
         let idle = focused_field_is_idle(|field| field.can_undo);
         if !history_key_acts_on_tabs(&state, key_responder_edits_text(), idle, can_step) {
@@ -346,7 +358,12 @@ impl AppCoordinator {
 
     pub fn redo_or_close_reopened_tab(&self) {
         let state = self.store().snapshot();
-        let redo = self.key_history.lock().next_redo(&state);
+        let front = crate::menu_bridge::focused_window(&state);
+        let redo = self
+            .key_history
+            .lock()
+            .next_redo(&state)
+            .filter(|step| in_window(step, front.as_ref()));
         let idle = focused_field_is_idle(|field| field.can_redo);
         let acts =
             history_key_acts_on_tabs(&state, key_responder_edits_text(), idle, redo.is_some());
@@ -510,6 +527,23 @@ mod tests {
         let other = open(&mut state, &ids, "https://d.example");
         history.forget_redo_after(&state, &close(&other));
         assert!(history.redo.is_empty());
+    }
+
+    #[test]
+    fn same_profile_drops_and_leaving_a_folder_are_remembered() {
+        let (state, _) = browser();
+        let window = state.window_order[0].clone();
+        let tab = state.window(window.as_str()).expect("window").tab_ids[0].clone();
+        let profile = state.tab(tab.as_str()).expect("tab").profile_id.clone();
+        let drop = Action::DropTabsInProfile {
+            tabs: vec![tab.clone()],
+            profile,
+            before: None,
+            lane: ardia_state::actions::ProfileLane::Row,
+        };
+        assert!(Arrangement::touched_by(&state, &drop).is_some());
+        let leave = Action::LeaveTileFolder { tabs: vec![tab] };
+        assert!(Arrangement::touched_by(&state, &leave).is_some());
     }
 
     #[test]

@@ -16,6 +16,7 @@ impl Tx<'_> {
             let mut group = saved.clone();
             if let Some(now) = self.s.groups.get(&saved.id) {
                 group.collapsed = now.collapsed;
+                group.shown_tab_ids = now.shown_tab_ids.clone();
             }
             groups.insert(group.id.clone(), Arc::new(group));
         }
