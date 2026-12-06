@@ -8,6 +8,8 @@ pub const MIN_CLIENT_PROTOCOL: u64 = 4;
 pub const MAX_ID_BYTES: usize = 256;
 pub const CONTROL_OFF: &str = "Control is off.";
 pub const OPEN_QUEUED: &str = "open_queued";
+pub const OPEN_URLS: &str = "open_urls";
+pub const OPEN_WINDOW: &str = "open_window";
 pub const QUITTING: &str = "Ardia is quitting.";
 pub const NO_ANSWER_IN_TIME: &str = "Ardia didn't answer in time; the request may still run.";
 
@@ -416,6 +418,22 @@ pub const CATALOG: &[MethodSpec] = &[
         mutates: true,
         description: "Open a link as if another app had opened it.",
         params: || json!({ "type": "object", "properties": { "url": { "type": "string" } }, "required": ["url"], "additionalProperties": false }),
+        result: "{ opened }",
+    },
+    MethodSpec {
+        name: OPEN_URLS,
+        area: "tabs",
+        mutates: true,
+        description: "Open up to 64 links from one launch as if another app had opened them together, keeping their order.",
+        params: || json!({ "type": "object", "properties": { "urls": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 64 } }, "required": ["urls"], "additionalProperties": false }),
+        result: "{ opened }",
+    },
+    MethodSpec {
+        name: OPEN_WINDOW,
+        area: "windows",
+        mutates: true,
+        description: "Open a new window for a launch, private when asked, with up to 64 links or search text in its tabs.",
+        params: || json!({ "type": "object", "properties": { "private": { "type": "boolean" }, "urls": { "type": "array", "items": { "type": "string" }, "maxItems": 64 } }, "additionalProperties": false }),
         result: "{ opened }",
     },
     MethodSpec {
@@ -853,7 +871,16 @@ mod tests {
             .filter_map(|m| m["name"].as_str())
             .collect();
         for name in [
-            "hello", "caller", "methods", "run", "status", "input", "open_url", "profile",
+            "hello",
+            "caller",
+            "methods",
+            "run",
+            "status",
+            "input",
+            "open_url",
+            "open_urls",
+            "open_window",
+            "profile",
         ] {
             assert!(names.contains(&name), "{name} is listed");
         }

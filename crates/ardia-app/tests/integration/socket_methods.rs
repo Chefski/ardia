@@ -1704,6 +1704,8 @@ fn hostile_params_never_reach_a_handler_unchecked() {
         "devtools.perfInsight",
         "offscreen",
         "open_queued",
+        "open_urls",
+        "open_window",
     ];
     let hostile = vec![
         json!({ "window": { "toString": 1 } }),
@@ -1733,7 +1735,7 @@ fn hostile_params_never_reach_a_handler_unchecked() {
     });
     for (name, params, reply) in answers {
         let code = reply["error"]["code"].as_str().unwrap_or("ok");
-        if name == "open_queued" {
+        if ["open_queued", "open_urls", "open_window"].contains(&name.as_str()) {
             assert_eq!(code, "bad_request", "{name} {params}: {reply}");
         }
         assert!(

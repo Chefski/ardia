@@ -159,6 +159,8 @@ impl AppCoordinator {
                 Ok(json!({ "opened": true }))
             }
             crate::control_protocol::OPEN_QUEUED => self.open_queued(params),
+            crate::control_protocol::OPEN_URLS => self.open_launch_urls(params),
+            crate::control_protocol::OPEN_WINDOW => self.open_launch_window(params),
             "new_tab" => {
                 use crate::control_tabs::{Param, Ty, schema_problem};
                 let takes = [
@@ -378,7 +380,7 @@ impl AppCoordinator {
             return Err(ControlError::new("failed", LEFT_BEFORE_ANSWER));
         }
         #[cfg(target_os = "linux")]
-        if !matches!(method, "open_url" | crate::control_protocol::OPEN_QUEUED)
+        if !crate::launch_open::opens_launch_links(method)
             && self.control_connection_launch_only(connection)
         {
             return Err(ControlError::new(
@@ -386,10 +388,9 @@ impl AppCoordinator {
                 "This connection can only open links.",
             ));
         }
-        let answers_while_off =
-            (matches!(method, "open_url" | crate::control_protocol::OPEN_QUEUED)
-                && self.control_connection_instance(connection))
-                || (matches!(method, "input" | "profile") && crate::synthetic_input::enabled());
+        let answers_while_off = (crate::launch_open::opens_launch_links(method)
+            && self.control_connection_instance(connection))
+            || (matches!(method, "input" | "profile") && crate::synthetic_input::enabled());
         if !self.program_control_on() && !answers_while_off {
             return Err(ControlError::new("failed", CONTROL_OFF));
         }

@@ -95,6 +95,22 @@ struct Takeable {
 
 Takeable TakeableUrls(const std::vector<std::string>& candidates);
 std::string OpenUrlRequest(size_t id, std::string_view url);
+std::string OpenUrlsRequest(size_t id, const std::vector<std::string>& urls);
+std::string OpenWindowRequest(size_t id, bool private_window, const std::vector<std::string>& urls);
+bool SentAsOneBatch(const std::vector<std::string>& urls);
+std::string LinksRequest(size_t id, const std::vector<std::string>& urls);
+
+struct Plan {
+  enum class Kind { kLinks, kWindow, kRefuse };
+  Kind kind = Kind::kLinks;
+  Takeable takeable;
+  bool private_window = false;
+  std::vector<std::string> window_urls;
+  bool bare = false;
+  std::string reason;
+};
+
+Plan PlanLaunch(const std::vector<std::string>& argv, const std::vector<std::string>& candidates);
 
 using Recheck = std::function<LockState(std::string* problem)>;
 using Holder = std::function<std::optional<pid_t>()>;

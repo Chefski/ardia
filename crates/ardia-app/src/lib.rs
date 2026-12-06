@@ -85,6 +85,7 @@ pub mod intro_music;
 pub mod ipc;
 pub mod last_window;
 pub mod launch_journey;
+pub mod launch_open;
 pub mod library_actions;
 pub mod link_activation;
 pub mod link_clicks;

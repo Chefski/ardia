@@ -412,22 +412,65 @@ std::optional<std::string> ReadLine(int fd, std::string& buffer, Pacer& pacer, i
   }
 }
 
-enum class Reply { kOpened, kRefused, kClosed, kInvalid };
+enum class Reply { kOpened, kRefused, kClosed, kUnknownMethod, kInvalid };
 
-Reply ReadReply(const Json& reply, size_t id, std::string* message) {
+Reply ReadReply(const Json& reply, size_t id, size_t most, std::string* message, size_t* opened) {
   const Json* answer_id = reply.Find("id");
   const Json* result = reply.Find("result");
   const Json* error = reply.Find("error");
   const bool matches = answer_id && answer_id->kind == Json::Kind::kNumber && answer_id->text == std::to_string(id);
   const bool connection = !answer_id || answer_id->kind == Json::Kind::kNull;
   if (matches && !error && result) {
-    const Json* opened = result->Find("opened");
-    if (opened && opened->kind == Json::Kind::kBool && opened->boolean) return Reply::kOpened;
+    const Json* count = result->Find("opened");
+    if (count && most == 0 && count->kind == Json::Kind::kBool && count->boolean) {
+      *opened = 1;
+      return Reply::kOpened;
+    }
+    if (count && most > 0 && count->kind == Json::Kind::kNumber) {
+      const std::optional<size_t> value = ParseNumber<size_t>(count->text, 10);
+      if (value && *value <= most) {
+        *opened = *value;
+        return Reply::kOpened;
+      }
+    }
   }
   if (!error || result || error->kind != Json::Kind::kObject || (!matches && !connection)) return Reply::kInvalid;
+  const Json* code = error->Find("code");
+  if (matches && code && code->kind == Json::Kind::kString && code->text == "unknown_method") {
+    return Reply::kUnknownMethod;
+  }
   const Json* text = error->Find("message");
   *message = text && text->kind == Json::Kind::kString ? Shown(text->text) : std::string("no reason given");
   return matches ? Reply::kRefused : Reply::kClosed;
+}
+
+struct Asked {
+  Reply reply = Reply::kInvalid;
+  size_t opened = 0;
+  std::string message;
+  std::string problem;
+};
+
+Asked Ask(int connection,
+          std::string_view request,
+          size_t id,
+          size_t most,
+          std::string& buffer,
+          Pacer& pacer,
+          int64_t deadline) {
+  Asked asked;
+  if (!request.empty() && !SendAll(connection, request, pacer, deadline, &asked.problem)) return asked;
+  const std::optional<std::string> line = ReadLine(connection, buffer, pacer, deadline, &asked.problem);
+  if (!line) return asked;
+  const std::optional<Json> reply = JsonReader(*line).Document();
+  asked.reply = reply ? ReadReply(*reply, id, most, &asked.message, &asked.opened) : Reply::kInvalid;
+  return asked;
+}
+
+bool Released(const Recheck& recheck) {
+  std::string ignored;
+  const LockState now = recheck(&ignored);
+  return now == LockState::kOurs || now == LockState::kMissing;
 }
 
 std::string PeerProblem(int fd, const Holder& holder) {
@@ -508,17 +551,19 @@ struct Graced {
   std::string problem;
 };
 
-std::optional<std::string> FirstLink(const Launch& launch) {
-  if (SwitchNeedingOwnLaunch(launch.argv)) return std::nullopt;
-  const Takeable takeable =
-      TakeableUrls(launch.candidate_urls ? launch.candidate_urls() : std::vector<std::string>());
-  if (takeable.urls.empty()) return std::nullopt;
-  return takeable.urls.front();
+std::vector<std::string> Candidates(const Launch& launch) {
+  return launch.candidate_urls ? launch.candidate_urls() : std::vector<std::string>();
 }
 
-bool AskFirst(Graced& graced, Descriptor socket, const std::string& link, Pacer& pacer, int64_t end) {
+std::optional<std::string> FirstRequest(const Launch& launch) {
+  const Plan plan = PlanLaunch(launch.argv, Candidates(launch));
+  if (plan.kind != Plan::Kind::kLinks || plan.takeable.urls.empty()) return std::nullopt;
+  return LinksRequest(1, plan.takeable.urls);
+}
+
+bool AskFirst(Graced& graced, Descriptor socket, const std::string& request, Pacer& pacer, int64_t end) {
   std::string why;
-  if (!SendAll(socket.get(), OpenUrlRequest(1, link), pacer, end, &why)) {
+  if (!SendAll(socket.get(), request, pacer, end, &why)) {
     graced.unanswered = pacer.Now() < end ? why : "it didn't take the links within " + Seconds(kGraceMilliseconds);
     return false;
   }
@@ -537,7 +582,7 @@ Graced AwaitGrace(const std::string& socket_path,
                   Pacer& pacer,
                   const Recheck& recheck,
                   const Holder& holder,
-                  const std::optional<std::string>& first_link) {
+                  const std::optional<std::string>& first_request) {
   Graced graced;
   const std::optional<sockaddr_un> address = Address(socket_path);
   const int64_t end = pacer.Now() + kGraceMilliseconds;
@@ -547,10 +592,10 @@ Graced AwaitGrace(const std::string& socket_path,
       Attempt attempt = ConnectOnce(*address, pacer, end);
       if (attempt.socket.valid()) {
         probing = false;
-        if (!first_link) {
+        if (!first_request) {
           graced.live = std::move(attempt.socket);
         } else if (PeerProblem(attempt.socket.get(), holder).empty()) {
-          if (AskFirst(graced, std::move(attempt.socket), *first_link, pacer, end)) return graced;
+          if (AskFirst(graced, std::move(attempt.socket), *first_request, pacer, end)) return graced;
         }
       } else if (!attempt.problem.empty()) {
         return graced;
@@ -580,6 +625,10 @@ std::string Shortfall(const Takeable& takeable) {
   return "it takes " + cap + ", and only http, https and file links, from another app";
 }
 
+std::string Declined(size_t count) {
+  return count == 1 ? std::string("it refused a link") : "it refused " + std::to_string(count) + " links";
+}
+
 Sent Deliver(int connection,
              const std::vector<std::string>& urls,
              bool first_sent,
@@ -587,31 +636,67 @@ Sent Deliver(int connection,
              Pacer& pacer,
              int64_t deadline) {
   Sent sent;
-  for (size_t index = 0; index < urls.size(); ++index) {
-    const bool written = index == 0 && first_sent;
-    if (!written && !SendAll(connection, OpenUrlRequest(index + 1, urls[index]), pacer, deadline, &sent.problem)) {
+  size_t id = 1;
+  if (SentAsOneBatch(urls)) {
+    const Asked asked =
+        Ask(connection, first_sent ? std::string() : OpenUrlsRequest(id, urls), id, urls.size(), buffer, pacer, deadline);
+    ++id;
+    first_sent = false;
+    if (!asked.problem.empty()) {
+      sent.problem = asked.problem;
       return sent;
     }
-    const std::optional<std::string> line = ReadLine(connection, buffer, pacer, deadline, &sent.problem);
-    if (!line) return sent;
-    const std::optional<Json> reply = JsonReader(*line).Document();
-    std::string message;
-    switch (reply ? ReadReply(*reply, index + 1, &message) : Reply::kInvalid) {
+    switch (asked.reply) {
+      case Reply::kOpened:
+        sent.opened = asked.opened;
+        if (sent.opened < urls.size()) sent.problem = Declined(urls.size() - sent.opened);
+        return sent;
+      case Reply::kRefused:
+        sent.problem = "it refused the links: " + asked.message;
+        return sent;
+      case Reply::kClosed:
+        sent.problem = "it refused: " + asked.message;
+        return sent;
+      case Reply::kInvalid:
+        sent.problem = "it sent an invalid reply";
+        return sent;
+      case Reply::kUnknownMethod:
+        break;
+    }
+  }
+  for (size_t index = 0; index < urls.size(); ++index, ++id) {
+    const bool written = index == 0 && first_sent;
+    const Asked asked =
+        Ask(connection, written ? std::string() : OpenUrlRequest(id, urls[index]), id, 0, buffer, pacer, deadline);
+    if (!asked.problem.empty()) {
+      sent.problem = asked.problem;
+      return sent;
+    }
+    switch (asked.reply) {
       case Reply::kOpened:
         ++sent.opened;
         break;
       case Reply::kRefused:
-        sent.problem = "it refused a link: " + message;
+        sent.problem = "it refused a link: " + asked.message;
         break;
       case Reply::kClosed:
-        sent.problem = "it refused: " + message;
+        sent.problem = "it refused: " + asked.message;
         return sent;
+      case Reply::kUnknownMethod:
       case Reply::kInvalid:
         sent.problem = "it sent an invalid reply";
         return sent;
     }
   }
   return sent;
+}
+
+std::string WindowOpened(const Plan& plan) {
+  const std::string window = plan.private_window ? "a new private window" : "a new window";
+  const size_t links = plan.window_urls.size();
+  if (links == 0) return "so it opened " + window;
+  if (links == 1) return "so it opened the link in " + window;
+  return "so it opened the " + std::to_string(links) + " links in " + window;
 }
 
 Outcome Hand(const Launch& launch,
@@ -627,9 +712,8 @@ Outcome Hand(const Launch& launch,
     return Failed(who + " is using " + folder + " and this launch couldn't hand off to it, because " + why +
                   ". Quit it first, or pass --data-dir to run another.");
   };
-  if (const std::optional<std::string> name = SwitchNeedingOwnLaunch(launch.argv)) {
-    return refuse_as(Who(holder()), "--" + Shown(*name) + " needs a launch of its own");
-  }
+  const Plan plan = PlanLaunch(launch.argv, Candidates(launch));
+  if (plan.kind == Plan::Kind::kRefuse) return refuse_as(Who(holder()), plan.reason);
   if (!graced.unanswered.empty()) return refuse_as(Who(holder()), graced.unanswered);
   Reach reach;
   if (graced.first_sent) {
@@ -647,7 +731,34 @@ Outcome Hand(const Launch& launch,
   const std::string who = Who(holder());
   const auto refuse = [&](const std::string& why) { return refuse_as(who, why); };
   if (!reach.problem.empty()) return refuse(reach.problem);
-  const Takeable takeable = TakeableUrls(launch.candidate_urls ? launch.candidate_urls() : std::vector<std::string>());
+  if (plan.kind == Plan::Kind::kWindow) {
+    if (plan.bare && Released(recheck)) {
+      *released = true;
+      return Outcome();
+    }
+    const std::string request = OpenWindowRequest(1, plan.private_window, plan.window_urls);
+    if (request.size() > kLineLimit) return refuse("its links are too long to send at once");
+    const Asked asked = Ask(reach.socket.get(), request, 1, 0, graced.buffer, pacer, deadline);
+    if (!asked.problem.empty()) return refuse(asked.problem);
+    Outcome outcome;
+    outcome.verdict = Verdict::kHandedOff;
+    switch (asked.reply) {
+      case Reply::kOpened:
+        outcome.out = Line(who + " is running with " + folder + ", " + WindowOpened(plan) + ".");
+        return outcome;
+      case Reply::kUnknownMethod:
+        if (!plan.bare) return refuse(plan.reason);
+        outcome.out = Line(who + " is already running with " + folder + ".");
+        return outcome;
+      case Reply::kRefused:
+        return refuse("it refused to open a window: " + asked.message);
+      case Reply::kClosed:
+        return refuse("it refused: " + asked.message);
+      case Reply::kInvalid:
+        return refuse("it sent an invalid reply");
+    }
+  }
+  const Takeable& takeable = plan.takeable;
   const Sent sent = Deliver(reach.socket.get(), takeable.urls, graced.first_sent, graced.buffer, pacer, deadline);
   if (sent.opened < takeable.asked) {
     const std::string why = sent.problem.empty() ? Shortfall(takeable) : sent.problem;
@@ -657,15 +768,7 @@ Outcome Hand(const Launch& launch,
   }
   Outcome outcome;
   outcome.verdict = Verdict::kHandedOff;
-  if (takeable.asked == 0) {
-    std::string ignored;
-    const LockState now = recheck(&ignored);
-    if (now == LockState::kOurs || now == LockState::kMissing) {
-      *released = true;
-      return Outcome();
-    }
-    outcome.out = Line(who + " is already running with " + folder + ".");
-  } else if (takeable.asked == 1) {
+  if (takeable.asked == 1) {
     outcome.out = Line(who + " is running with " + folder + ", so it opened the link.");
   } else {
     outcome.out = Line(who + " is running with " + folder + ", so it opened the " + std::to_string(takeable.asked) +
@@ -679,6 +782,39 @@ std::string_view TrimmedAsChromiumReadsIt(std::string_view arg) {
   const size_t first = arg.find_first_not_of(kAsciiWhitespace);
   if (first == std::string_view::npos) return {};
   return arg.substr(first, arg.find_last_not_of(kAsciiWhitespace) - first + 1);
+}
+
+struct OwnLaunchSwitch {
+  std::string name;
+  std::string value;
+};
+
+std::vector<OwnLaunchSwitch> SwitchesNeedingOwnLaunch(const std::vector<std::string>& argv) {
+  std::vector<OwnLaunchSwitch> found;
+  for (size_t i = 1; i < argv.size(); ++i) {
+    std::string_view arg = TrimmedAsChromiumReadsIt(argv[i]);
+    if (arg == "--") break;
+    if (arg.size() < 2 || arg.front() != '-') continue;
+    arg.remove_prefix(arg.starts_with("--") ? 2 : 1);
+    const size_t equals = arg.find('=');
+    const std::string_view name = arg.substr(0, equals);
+    if (!ardia::linux_open_urls::SwitchKeepsChromiumOpening(name)) continue;
+    found.push_back({std::string(name), equals == std::string_view::npos ? std::string() : std::string(arg.substr(equals + 1))});
+  }
+  return found;
+}
+
+bool OpensAWindow(const OwnLaunchSwitch& own) {
+  return own.name == "new-window" || own.name == "incognito" || own.name == "app";
+}
+
+void AppendJsonStrings(std::string& out, const std::vector<std::string>& texts) {
+  out.push_back('[');
+  for (size_t index = 0; index < texts.size(); ++index) {
+    if (index > 0) out.push_back(',');
+    AppendJsonString(out, texts[index]);
+  }
+  out.push_back(']');
 }
 
 }
@@ -868,15 +1004,9 @@ std::vector<std::string> LaunchArgs(std::vector<std::string> args, const std::ve
 }
 
 std::optional<std::string> SwitchNeedingOwnLaunch(const std::vector<std::string>& argv) {
-  for (size_t i = 1; i < argv.size(); ++i) {
-    std::string_view arg = TrimmedAsChromiumReadsIt(argv[i]);
-    if (arg == "--") break;
-    if (arg.size() < 2 || arg.front() != '-') continue;
-    arg.remove_prefix(arg.starts_with("--") ? 2 : 1);
-    const std::string_view name = arg.substr(0, arg.find('='));
-    if (ardia::linux_open_urls::SwitchKeepsChromiumOpening(name)) return std::string(name);
-  }
-  return std::nullopt;
+  const std::vector<OwnLaunchSwitch> found = SwitchesNeedingOwnLaunch(argv);
+  if (found.empty()) return std::nullopt;
+  return found.front().name;
 }
 
 Takeable TakeableUrls(const std::vector<std::string>& candidates) {
@@ -899,6 +1029,65 @@ std::string OpenUrlRequest(size_t id, std::string_view url) {
   AppendJsonString(request, url);
   request.append("}}\n");
   return request;
+}
+
+std::string OpenUrlsRequest(size_t id, const std::vector<std::string>& urls) {
+  std::string request = "{\"id\":" + std::to_string(id) + ",\"method\":\"open_urls\",\"params\":{\"urls\":";
+  AppendJsonStrings(request, urls);
+  request.append("}}\n");
+  return request;
+}
+
+std::string OpenWindowRequest(size_t id, bool private_window, const std::vector<std::string>& urls) {
+  std::string request = "{\"id\":" + std::to_string(id) + ",\"method\":\"open_window\",\"params\":{\"private\":" +
+                        (private_window ? "true" : "false") + ",\"urls\":";
+  AppendJsonStrings(request, urls);
+  request.append("}}\n");
+  return request;
+}
+
+bool SentAsOneBatch(const std::vector<std::string>& urls) {
+  return urls.size() > 1 && OpenUrlsRequest(1, urls).size() <= kLineLimit;
+}
+
+std::string LinksRequest(size_t id, const std::vector<std::string>& urls) {
+  if (SentAsOneBatch(urls)) return OpenUrlsRequest(id, urls);
+  return urls.empty() ? std::string() : OpenUrlRequest(id, urls.front());
+}
+
+Plan PlanLaunch(const std::vector<std::string>& argv, const std::vector<std::string>& candidates) {
+  Plan plan;
+  plan.takeable = TakeableUrls(candidates);
+  const std::vector<OwnLaunchSwitch> switches = SwitchesNeedingOwnLaunch(argv);
+  const auto refused = std::ranges::find_if(switches, [](const OwnLaunchSwitch& own) { return !OpensAWindow(own); });
+  if (refused != switches.end()) {
+    plan.kind = Plan::Kind::kRefuse;
+    plan.reason = "--" + Shown(refused->name) + " needs a launch of its own";
+    return plan;
+  }
+  if (switches.empty() && !candidates.empty() &&
+      (plan.takeable.unsupported == 0 || candidates.size() > ardia::linux_open_urls::kLaunchUrls)) {
+    return plan;
+  }
+  plan.kind = Plan::Kind::kWindow;
+  for (const OwnLaunchSwitch& own : switches) {
+    if (own.name == "incognito") plan.private_window = true;
+    if (own.name == "app" && !own.value.empty()) plan.window_urls.push_back(own.value);
+  }
+  for (const std::string& candidate : candidates) {
+    if (!candidate.empty()) plan.window_urls.push_back(candidate);
+  }
+  plan.bare = switches.empty() && candidates.empty();
+  if (!switches.empty()) {
+    plan.reason = "--" + Shown(switches.front().name) + " needs a launch of its own";
+  } else if (!plan.bare) {
+    plan.reason = Shortfall(plan.takeable);
+  }
+  if (plan.window_urls.size() > ardia::linux_open_urls::kLaunchUrls) {
+    plan.kind = Plan::Kind::kRefuse;
+    plan.reason = "it takes at most " + std::to_string(ardia::linux_open_urls::kLaunchUrls) + " links at once from another app";
+  }
+  return plan;
 }
 
 Reach ReachSocket(const std::string& socket_path,
@@ -1320,7 +1509,7 @@ Outcome HandOffAfterSingleton(const Launch& launch,
   const Holder engine_holder = [engine_fd] { return HolderPid(engine_fd); };
   if (state == LockState::kHeld && !owner_named_by_lock) {
     graced = AwaitGrace(engine_held ? FolderFile(launch.data_dir, kSocketName) : std::string(), pacer, settle,
-                        engine_holder, FirstLink(launch));
+                        engine_holder, FirstRequest(launch));
     if (graced.free) {
       state = LockState::kOurs;
     } else if (!graced.problem.empty()) {
@@ -1387,7 +1576,7 @@ Outcome HandOffToEarlier(const Launch& launch,
   const Holder holder = [fd] { return HolderPid(fd); };
   Graced graced;
   if (state == LockState::kHeld && grace) {
-    graced = AwaitGrace(FolderFile(launch.data_dir, kSocketName), pacer, recheck, holder, FirstLink(launch));
+    graced = AwaitGrace(FolderFile(launch.data_dir, kSocketName), pacer, recheck, holder, FirstRequest(launch));
     if (graced.free) return Outcome();
     if (!graced.problem.empty()) {
       state = LockState::kRefused;

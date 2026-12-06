@@ -262,7 +262,7 @@ pub enum AppLinkAction {
     Settings(Option<SettingsDestination>),
 }
 
-fn has_unsafe_character(url: &str) -> bool {
+pub fn has_unsafe_character(url: &str) -> bool {
     url.chars().any(|c| {
         let code = u32::from(c);
         UNSAFE_RANGES

@@ -2668,6 +2668,16 @@ mod tests {
                 .expect("a launch link opens"),
                 serde_json::json!({"opened": true})
             );
+            assert_eq!(
+                app.answer_control_from(
+                    40,
+                    "open_urls",
+                    &serde_json::json!({"urls": ["https://b.test", "https://a.test"]})
+                )
+                .expect("a launch's links open as one batch"),
+                serde_json::json!({"opened": 2})
+            );
+            assert!(app.control_admits(40, "open_window").is_ok());
             for method in ["status", "subscribe", "quit"] {
                 assert!(app.control_admits(40, method).is_err(), "{method}");
             }

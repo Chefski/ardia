@@ -2354,13 +2354,15 @@ prerequisite for naming the Linux executable `ardia`.
   (a relaunch from Restart to Update or `chrome://restart` while the old process is still exiting: it has cleaned up its
   singleton but not yet closed its descriptors), the launch keeps the singleton for a grace of up to 3 seconds, retrying
   the locks every 50 ms. A connection `ArdiaControl.sock` accepts proves nothing, since a quitting Ardia's backlog still
-  completes connects, so only a reply counts. A launch with links sends its first link as an `open_url` request (the
-  peer checked as below) with the grace's end as the deadline: any reply line ends the grace, and after the release that
-  reply is read as the first link's answer and the rest follow, so no link goes twice. A hang-up or a failed write keeps
+  completes connects, so only a reply counts. A launch whose links the shell all takes sends them as its first request (the
+  peer checked as below), one `open_url` for a single link or one `open_urls` batch for more, with the grace's end as
+  the deadline: any reply line ends the grace, and after the release that reply is read as the batch's answer, so no
+  link goes twice. A hang-up or a failed write keeps
   it retrying the locks for the rest of the grace without reconnecting: let go, the launch becomes the browser and the
   first link opens as stock; still held at the end, it refuses with that reason and never resends the link. A reply
-  still pending at the grace's end is read on the same connection after the release. A launch without links, or one
-  carrying a switch below, keeps retrying the locks for the whole grace even when the socket answers. Let go within the
+  still pending at the grace's end is read on the same connection after the release. A launch that asks for a window of
+  its own (no links, a window switch, or a link the shell doesn't take) or carries a refused switch keeps retrying the
+  locks for the whole grace even when the socket answers. Let go within the
   grace, the launch takes the locks and goes on as the browser with its singleton. Otherwise the singleton was taken
   from a running Ardia, so the launch releases it (`ChromeProcessSingleton::Cleanup`, passed in from the patch) before
   it waits on anything else or refuses, then hands off over the control socket. When the guard saw a live owner in
@@ -2418,21 +2420,29 @@ prerequisite for naming the Linux executable `ardia`.
   (`OwnerCheck`), so it stays free of Chromium and `/proc`.
 - **The hand-off.** The launch's URLs (Chromium's own reading of its arguments: `GetArgs`, each made a URL as
   `StartupTabProviderImpl` does, a relative file through `url_formatter::FixupRelativeFile`, without the value of a
-  separate `--data-dir`) go to `<data dir>/ArdiaControl.sock` as `open_url` requests, one line each, at most 64 and only
-  those the shell takes from another app (`ShellTakesUrl`: `http`, `https` or `file`, at most 32 KiB). The socket must
+  separate `--data-dir`) go to `<data dir>/ArdiaControl.sock` in one request, at most 64 (`PlanLaunch` decides which). Links the shell
+  all takes from another app (`ShellTakesUrl`: `http`, `https` or `file`, at most 32 KiB) go as one `open_urls` batch,
+  or `open_url` for a single link, so "Put links from other apps first" keeps their order as the singleton's
+  `OpenUrls` does; a running Ardia that answers `unknown_method` (one from before the batch) gets them one `open_url`
+  at a time, as does a batch longer than the socket's 1 MiB line. A launch with no links, with `--new-window`,
+  `--incognito` or `--app=<url>`, or with a link the shell doesn't take from other apps (`chrome://`, `mailto:`, `?
+  search text`) sends one `open_window` request (`private` for `--incognito`, its `--app` link and other links as
+  `urls`), which opens a new window as the singleton would, its links resolved like typed input. A running Ardia from
+  before `open_window` answers `unknown_method`, and the launch falls back to the old answer: a bare launch reports it
+  as running, the others are refused for their switch or their links. The socket must
   belong to this user and, when its peer's pid is visible here, be served by the pid the engine lock names (a peer
-  in another pid namespace shows no pid, so only its user is checked). A launch with a switch Chromium must honour itself
-  (`SwitchKeepsChromiumOpening`: `--incognito`, `--guest`, `--app`, `--new-window`, `--profile-directory` and the rest,
+  in another pid namespace shows no pid, so only its user is checked). A launch with a switch Chromium must honour itself and no window can stand in for
+  (`SwitchKeepsChromiumOpening` minus `--new-window`, `--incognito` and `--app`: `--guest`, `--profile-directory` and the rest,
   `--no-startup-window` included when it is in the launch's own arguments: passed by whoever started it, or copied from
   the old process's command line by a Chromium restart, which is then refused for that switch only once the old process
   outlived the grace), read from `/proc/self/cmdline` before the engine adds its own switches and as Chromium's
   `CommandLine` reads it (each argument trimmed of ASCII whitespace, `--` ending the switches), sends nothing and is
   refused without waiting on the control socket. It still goes through the restart grace, so a relaunch carrying
   `--profile-directory` or `--incognito` comes back as the browser when the exiting Ardia lets go of its locks within
-  it. Other schemes are refused too, and a launch without links asks for nothing: before it reports that Ardia as
-  running, it tries the lock once more, and if the Ardia quit in the meantime it says so and to open Ardia again.
-- **Who the running Ardia lets in.** It admits a launch-only peer (`open_url` and `open_queued` only, without
-  program control) whose executable is its own, or is `ardia` or `chrome` in the folder its own executable was
+  it. A launch without links tries the lock once more before it asks for a window, and if the Ardia quit in the
+  meantime it says so and to open Ardia again.
+- **Who the running Ardia lets in.** It admits a launch-only peer (`open_url`, `open_urls`, `open_window` and
+  `open_queued` only, without program control) whose executable is its own, or is `ardia` or `chrome` in the folder its own executable was
   installed in (`launched_from_own_install`), even after a package update deleted its own binary and `/proc/self/exe`
   ends in ` (deleted)`, and across the rename from `chrome` to `ardia`. An AppImage (a new mount path for each run) and a
   Flatpak launch (pid 0 across pid namespaces, so no peer token) aren't admitted, so those fall-backs are refused;

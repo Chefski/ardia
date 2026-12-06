@@ -71,10 +71,19 @@ class HandOffTests(unittest.TestCase):
     def test_a_restart_becomes_the_browser_only_once_both_locks_come_free(self):
         self.run_case('profile-restart')
 
-    def test_open_url_requests_are_one_escaped_json_line(self):
+    def test_open_url_open_urls_and_open_window_requests_are_one_escaped_json_line(self):
         self.run_case('requests')
 
-    def test_each_url_goes_as_open_url_and_interrupted_polls_are_retried(self):
+    def test_a_launch_is_planned_as_links_a_window_of_its_own_or_a_refusal(self):
+        self.run_case('plans')
+
+    def test_a_launch_hands_its_links_over_as_one_ordered_batch_and_falls_back_to_one_by_one_for_an_older_ardia(self):
+        self.run_case('batch')
+
+    def test_a_launch_with_no_link_a_window_switch_or_a_foreign_link_asks_for_a_window_of_its_own(self):
+        self.run_case('window')
+
+    def test_the_links_go_as_one_batch_and_interrupted_polls_are_retried(self):
         self.run_case('deliver')
 
     def test_a_refused_link_leaves_it_unopened_and_the_rest_still_go(self):
@@ -161,7 +170,7 @@ class HandOffTests(unittest.TestCase):
     def test_links_go_only_to_the_process_the_lock_file_names(self):
         self.run_case('peer')
 
-    def test_a_launch_with_a_switch_chromium_must_honour_even_padded_is_refused_before_anything_is_sent(self):
+    def test_a_launch_with_a_switch_no_window_can_honour_even_padded_is_refused_before_anything_is_sent(self):
         self.run_case('switches')
 
     def test_a_held_engine_lock_leaves_the_launch_to_chromiums_singleton(self):

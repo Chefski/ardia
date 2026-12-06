@@ -43,7 +43,7 @@ std::vector<std::string> CandidateUrls() {
   std::vector<std::string> urls;
   for (const std::string& arg : linux_hand_off::LaunchArgs(command.GetArgs(), Launch().argv)) {
     if (arg.starts_with("? ")) {
-      urls.emplace_back();
+      urls.push_back(arg);
       continue;
     }
     const base::FilePath path(arg);
