@@ -51,6 +51,7 @@
 #include "base/process/kill.h"
 #include "base/scoped_observation.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
@@ -2025,6 +2026,17 @@ class LinuxAppHost : public BrowserCollectionObserver,
     return std::string();
   }
 
+  static base::ListValue LaunchArgsList() {
+    base::ListValue launch_args;
+    for (const std::string& argument : LinuxLaunchArgs()) {
+      if (!base::IsStringUTF8(argument)) {
+        return base::ListValue();
+      }
+      launch_args.Append(argument);
+    }
+    return launch_args;
+  }
+
   base::DictValue HostInfo() const {
     base::DictValue result;
     const std::string version(version_info::GetVersionNumber());
@@ -2036,6 +2048,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     } else {
       result.Set("userDataDir", "");
     }
+    result.Set("launchArgs", LaunchArgsList());
     int private_sessions = 0;
     if (g_browser_process && g_browser_process->profile_manager()) {
       for (Profile* profile :

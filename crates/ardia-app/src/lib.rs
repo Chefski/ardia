@@ -136,6 +136,7 @@ pub mod policy;
 #[cfg(unix)]
 pub(crate) mod posix;
 pub mod power_up;
+pub mod private_folder;
 pub mod private_pasteboard;
 pub mod profile_sync;
 pub mod profiling;

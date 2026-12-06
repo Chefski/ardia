@@ -78,6 +78,19 @@ inline std::string DataDirSwitchValue(const std::vector<std::string>& argv,
   return std::string(parsed_switch);
 }
 
+inline std::vector<std::string> LaunchArgsFromProgram(
+    const std::vector<std::string>& recorded,
+    std::string_view program) {
+  const bool ends_in_terminator = !recorded.empty() && recorded.back().empty();
+  const auto end = recorded.end() - (ends_in_terminator ? 1 : 0);
+  for (auto start = recorded.begin(); start != end; ++start) {
+    if (*start == program) {
+      return std::vector<std::string>(start, end);
+    }
+  }
+  return {};
+}
+
 inline std::optional<std::string> ResolveAppDataDir(
     std::string_view data_dir_switch,
     std::string_view env_data_dir,

@@ -62,6 +62,11 @@ std::vector<std::string>& OriginalLaunchArgs() {
   return *args;
 }
 
+std::vector<std::string>& AppLaunchArgs() {
+  static base::NoDestructor<std::vector<std::string>> args;
+  return *args;
+}
+
 std::optional<std::string> NonEmptyVariable(base::Environment& environment, const std::string& name) {
   auto value = environment.GetVar(name);
   if (!value || value->empty()) {
@@ -279,6 +284,10 @@ bool LinuxAppLibraryMode() {
   return AppLibraryStorage().active;
 }
 
+const std::vector<std::string>& LinuxLaunchArgs() {
+  return AppLaunchArgs();
+}
+
 base::FilePath LinuxAppLibraryPath() {
   return AppLibraryStorage().path;
 }
@@ -302,8 +311,10 @@ void InitializeLinuxLaunchConfig() {
     return;
   }
   auto* command = base::CommandLine::ForCurrentProcess();
+  AppLaunchArgs() =
+      linux_app::LaunchArgsFromProgram(original_args, command->argv().front());
   const std::vector<std::string> launch_argv =
-      original_args.empty() ? command->argv() : original_args;
+      AppLaunchArgs().empty() ? command->argv() : AppLaunchArgs();
   const std::string cli_data_dir = linux_app::DataDirSwitchValue(
       launch_argv,
       command->GetSwitchValueNative(

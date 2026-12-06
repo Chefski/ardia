@@ -1748,6 +1748,17 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         self.shared.rejected.load(Ordering::Relaxed)
     }
 
+    pub fn host_launch_args(&self) -> Option<Vec<String>> {
+        let info = self.sync("host.info", json!({}), 0).ok()?;
+        let args: Vec<String> = info
+            .get("launchArgs")?
+            .as_array()?
+            .iter()
+            .map(|arg| arg.as_str().map(str::to_owned))
+            .collect::<Option<_>>()?;
+        (!args.is_empty()).then_some(args)
+    }
+
     pub fn host_user_data_dir(&self) -> Option<String> {
         let info = self.sync("host.info", json!({}), 0).ok()?;
         info.get("userDataDir")

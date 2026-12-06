@@ -1173,7 +1173,7 @@ pub mod socket {
     impl ControlServer {
         pub fn start(path: PathBuf, coordinator: &Arc<AppCoordinator>) -> io::Result<Self> {
             if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
+                crate::private_folder::ensure(parent)?;
                 if let Some(problem) = folder_problem(parent).or_else(|| ancestor_problem(parent)) {
                     return Err(refused(problem));
                 }
@@ -2025,6 +2025,32 @@ pub mod socket {
             assert!(app.control_socket_healthy());
             assert!(UnixStream::connect(&socket).is_ok());
             app.stop_control_socket();
+        }
+
+        #[test]
+        fn a_data_folder_an_older_ardia_left_group_writable_still_gets_its_control_socket() {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let dir = tempfile::tempdir().expect("dir");
+            let folder = std::fs::canonicalize(dir.path())
+                .expect("real")
+                .join("ardia-gpui");
+            std::fs::create_dir(&folder).expect("data");
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o775))
+                .expect("group writable");
+            let crate::instance::Claim::Ours(lock) =
+                crate::instance::claim(&folder).expect("claimed")
+            else {
+                panic!("nothing else holds the folder");
+            };
+            assert_eq!(folder_problem(&folder), None);
+            let socket = folder.join("ArdiaControl.sock");
+            let app = control_app(&folder, "ipc-group-writable");
+            app.configure_control_socket(folder, Some(socket.clone()));
+            app.sync_control_server();
+            assert!(app.control_socket_healthy());
+            assert!(UnixStream::connect(&socket).is_ok());
+            app.stop_control_socket();
+            drop(lock);
         }
 
         fn control_app(folder: &Path, launch: &str) -> Arc<AppCoordinator> {

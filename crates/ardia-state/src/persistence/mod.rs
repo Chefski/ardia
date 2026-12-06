@@ -10,6 +10,9 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub const PRIVATE_FILE_MODE: u32 = 0o600;
+pub const PRIVATE_FOLDER_MODE: u32 = 0o700;
+
 pub use guard::{JsonProblem, Limits};
 
 pub const DATA_DIR_ENV: &str = "ARDIA_DATA_DIR";
@@ -157,6 +160,39 @@ pub fn aside_name(name: &str, now: i64, n: u64) -> String {
     )
 }
 
+fn private_new_file() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(PRIVATE_FILE_MODE);
+    }
+    options
+}
+
+fn create_private_root(root: &Path) -> io::Result<()> {
+    if root.is_dir() {
+        return Ok(());
+    }
+    if let Some(parent) = root
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(PRIVATE_FOLDER_MODE);
+    }
+    match builder.create(root) {
+        Err(problem) if problem.kind() != io::ErrorKind::AlreadyExists => Err(problem),
+        _ => Ok(()),
+    }
+}
+
 fn plain_name(name: &str) -> Result<&str, PersistError> {
     let ok = !name.is_empty()
         && name != "."
@@ -232,17 +268,14 @@ impl DataDir {
     pub fn write_atomic(&self, name: &str, bytes: &[u8]) -> Result<(), PersistError> {
         ardia_profile::strict::blocking(ardia_profile::strict::Blocking::File);
         let target = self.path(name)?;
-        fs::create_dir_all(&self.root)?;
+        create_private_root(&self.root)?;
         let temp = self.root.join(format!(
             ".{name}.{}.{}.tmp",
             std::process::id(),
             TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
         let staged = (|| {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp)?;
+            let mut file = private_new_file().open(&temp)?;
             file.write_all(bytes)?;
             file.sync_all()
         })()
@@ -270,13 +303,9 @@ impl DataDir {
     pub fn create_new(&self, name: &str, bytes: &[u8]) -> Result<bool, PersistError> {
         ardia_profile::strict::blocking(ardia_profile::strict::Blocking::File);
         let target = self.path(name)?;
-        fs::create_dir_all(&self.root)?;
-        self.fence.commit(|| {
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&target)
-            {
+        create_private_root(&self.root)?;
+        self.fence
+            .commit(|| match private_new_file().open(&target) {
                 Ok(mut file) => {
                     file.write_all(bytes)?;
                     file.sync_all()?;
@@ -284,8 +313,7 @@ impl DataDir {
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
                 Err(e) => Err(e),
-            }
-        })
+            })
     }
 
     pub fn keep_aside(&self, name: &str, now: i64) -> Result<Option<String>, PersistError> {
@@ -294,11 +322,7 @@ impl DataDir {
         };
         for _ in 0..ASIDE_ATTEMPTS {
             let aside = aside_name(name, now, ASIDE_COUNTER.fetch_add(1, Ordering::Relaxed) + 1);
-            let mut copy = match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(self.path(&aside)?)
-            {
+            let mut copy = match private_new_file().open(self.path(&aside)?) {
                 Ok(copy) => copy,
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e.into()),
@@ -368,6 +392,26 @@ pub fn versioned(mut value: Value, field: &str, version: u64) -> Value {
 
 #[cfg(test)]
 mod tests {
+
+    #[cfg(unix)]
+    #[test]
+    fn state_files_and_their_folder_are_private_whatever_the_umask_allows() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let mode = |path: &Path| fs::symlink_metadata(path).unwrap().mode() & 0o7777;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ardia-gpui");
+        let data = DataDir::new(&root);
+        data.write_atomic("session.json", b"{}").unwrap();
+        assert_eq!(mode(&root), PRIVATE_FOLDER_MODE);
+        assert_eq!(mode(&root.join("session.json")), PRIVATE_FILE_MODE);
+        fs::set_permissions(root.join("session.json"), fs::Permissions::from_mode(0o664)).unwrap();
+        data.write_atomic("session.json", b"{\"v\":1}").unwrap();
+        assert_eq!(mode(&root.join("session.json")), PRIVATE_FILE_MODE);
+        assert!(data.create_new("onboarding.json", b"{}").unwrap());
+        assert_eq!(mode(&root.join("onboarding.json")), PRIVATE_FILE_MODE);
+        let aside = data.keep_aside("session.json", 1).unwrap().unwrap();
+        assert_eq!(mode(&root.join(aside)), PRIVATE_FILE_MODE);
+    }
 
     #[test]
     fn a_write_still_running_when_the_fence_closes_is_dropped_not_renamed_in() {

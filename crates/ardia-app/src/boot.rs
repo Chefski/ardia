@@ -108,7 +108,7 @@ impl OwnerWrites {
 }
 
 pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, bool, OwnerWrites)> {
-    std::fs::create_dir_all(&config.data_dir)?;
+    crate::private_folder::ensure(&config.data_dir)?;
     let dir = DataDir::new(&config.data_dir);
     let saved = documents::load_onboarding(&dir);
     let mut onboarding = config.onboarding && saved.as_ref().is_none_or(|doc| !doc.completed());

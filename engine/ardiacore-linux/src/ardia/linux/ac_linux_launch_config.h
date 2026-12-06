@@ -53,6 +53,8 @@ const LinuxDesktopEnvironment& LinuxDesktop();
 
 bool LinuxAppLibraryMode();
 
+const std::vector<std::string>& LinuxLaunchArgs();
+
 base::FilePath LinuxAppLibraryPath();
 
 base::FilePath LinuxConfigFolder(const base::FilePath& user_data_directory);

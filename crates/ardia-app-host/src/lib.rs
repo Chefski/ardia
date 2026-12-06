@@ -135,7 +135,6 @@ pub unsafe extern "C" fn ArdiaAppPreTranslateMessage(message: *const std::ffi::c
 unsafe fn start(api: *const ArdiaEngineApi) -> anyhow::Result<()> {
     ardia_app::logging::init();
     let table = unsafe { ArdiaEngineApi::read(api) }?;
-    let config = ardia_app::hosted_desktop::launch_config(std::env::args_os());
     #[cfg(target_os = "linux")]
     let (app, host) = {
         let host = host_loop::TableLoop::from_table(&table)?;
@@ -158,8 +157,23 @@ unsafe fn start(api: *const ArdiaEngineApi) -> anyhow::Result<()> {
             host,
         })
     });
+    let config = ardia_app::hosted_desktop::launch_config(launch_args(
+        engine.host_launch_args(),
+        std::env::args_os(),
+    ));
     check_profile_folder(&config, engine.host_user_data_dir().as_deref())?;
     ardia_app::hosted_desktop::start(engine, app, config)
+}
+
+#[cfg(any(test, target_os = "linux", target_os = "windows"))]
+fn launch_args(
+    engine_args: Option<Vec<String>>,
+    process_args: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Vec<std::ffi::OsString> {
+    match engine_args {
+        Some(args) => args.into_iter().map(std::ffi::OsString::from).collect(),
+        None => process_args.into_iter().collect(),
+    }
 }
 
 #[cfg(any(test, target_os = "linux", target_os = "windows"))]
@@ -217,7 +231,83 @@ mod tests {
 
     use ardia_app::cli::{CliOutcome, parse};
 
-    use super::check_profile_folder;
+    use super::{check_profile_folder, launch_args};
+
+    #[cfg(target_os = "linux")]
+    fn retitled_by_chromium(typed: &[String]) -> Vec<OsString> {
+        let title = typed.join(" ");
+        let mut offset = 0;
+        typed
+            .iter()
+            .map(|arg| {
+                let seen = OsString::from(&title[offset..]);
+                offset += arg.len() + 1;
+                seen
+            })
+            .collect()
+    }
+
+    #[test]
+    fn without_the_engines_launch_arguments_the_process_arguments_count() {
+        let process = vec![OsString::from("ardia"), OsString::from("--enable-logging")];
+        assert_eq!(launch_args(None, process.clone()), process);
+        assert_eq!(
+            launch_args(
+                Some(vec!["chrome".to_owned(), "https://example.com/".to_owned()]),
+                process
+            ),
+            vec![
+                OsString::from("chrome"),
+                OsString::from("https://example.com/")
+            ]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_migrated_linux_profile_keeps_its_folder_when_a_launch_carries_arguments() {
+        let temp = tempfile::tempdir().unwrap();
+        let earlier = temp.path().join(".config/ardia");
+        std::fs::create_dir_all(&earlier).unwrap();
+        std::fs::write(earlier.join("Local State"), "{}").unwrap();
+        let home = temp.path().to_str().unwrap().to_owned();
+        let env = move |name: &str| (name == "HOME").then(|| home.clone());
+        let parsed = |args: Vec<OsString>| {
+            let CliOutcome::Run(config) = parse(args, &env) else {
+                panic!("the launcher's command line must parse");
+            };
+            config
+        };
+        let launcher = vec![
+            "/usr/lib/ardia/chrome".to_owned(),
+            "--ozone-platform=x11".to_owned(),
+            format!("--user-data-dir={}", earlier.display()),
+        ];
+        for extra in [
+            &[][..],
+            &["--enable-logging"][..],
+            &["https://example.com/"][..],
+            &["--disable-gpu", "https://example.com/"][..],
+        ] {
+            let mut typed = launcher.clone();
+            typed.extend(extra.iter().map(|arg| (*arg).to_owned()));
+            let config = parsed(launch_args(
+                Some(typed.clone()),
+                retitled_by_chromium(&typed),
+            ));
+            assert_eq!(config.chromium_data_dir(), earlier, "{extra:?}");
+            assert!(check_profile_folder(&config, earlier.to_str()).is_ok());
+            assert_eq!(
+                config.open_urls.is_empty(),
+                !extra.contains(&"https://example.com/"),
+                "{extra:?}"
+            );
+        }
+        let mut typed = launcher;
+        typed.push("--enable-logging".to_owned());
+        let retitled = parsed(launch_args(None, retitled_by_chromium(&typed)));
+        assert!(check_profile_folder(&retitled, earlier.to_str()).is_err());
+    }
 
     #[test]
     fn a_reported_profile_must_match_on_both_installed_and_scratch_launches() {

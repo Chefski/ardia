@@ -555,14 +555,16 @@ pub enum Claim {
 }
 
 pub fn claim(data_dir: &Path) -> io::Result<Claim> {
-    std::fs::create_dir_all(data_dir)?;
+    crate::private_folder::ensure(data_dir)?;
     let path = data_dir.join(LOCK_FILE);
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
+        options
+            .custom_flags(libc::O_NOFOLLOW)
+            .mode(ardia_state::persistence::PRIVATE_FILE_MODE);
     }
     #[cfg_attr(not(unix), allow(clippy::map_identity))]
     let mut file = options.open(&path).map_err(|problem| {

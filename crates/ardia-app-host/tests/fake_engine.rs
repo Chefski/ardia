@@ -120,7 +120,11 @@ mod fake {
         let answer = match verb.as_str() {
             "tab.show" if reject_slot => json!({ "error": "temporary placement failure" }),
             "tab.create" => json!({ "tab": NEXT_TAB.fetch_add(1, Ordering::Relaxed) }),
-            "host.info" => json!({ "chromium": "149.0.0.0", "chromiumVersion": "149.0.0.0" }),
+            "host.info" => json!({
+                "chromium": "149.0.0.0",
+                "chromiumVersion": "149.0.0.0",
+                "launchArgs": ["fake_engine", "https://fake-engine.test/launched"],
+            }),
             "tab.op" | "window.op" | "profile.op" | "engine.op" => {
                 json!({ "error": "unsupported" })
             }
@@ -736,6 +740,12 @@ mod fake {
         assert_ne!(handle, 0, "the surface names a real window");
         eprintln!("fake_engine: window {handle} attached");
 
+        pump_until("tab.create for the engine's launch arguments", 30, || {
+            calls("tab.create").iter().any(|call| {
+                call.args.get("url").and_then(Value::as_str)
+                    == Some("https://fake-engine.test/launched")
+            })
+        });
         pump_until("the event sink", 10, || SINK.lock().unwrap().is_some());
         send_event(
             "bridge",

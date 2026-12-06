@@ -201,9 +201,11 @@ int main(int argc, char** argv) {
   const std::string scenario = argv[1];
   const std::string_view example_experiment = "example";
   auto* command = base::CommandLine::ForCurrentProcess();
-  const bool raw_mode = scenario == "app-library-data-dir";
+  const bool raw_mode = scenario == "app-library-data-dir" || scenario.starts_with("launch-args");
   if (raw_mode) {
-    base::proc_cmdline.append("ardia", 6);
+    if (scenario == "launch-args-emulated") base::proc_cmdline.append("/media/rosetta/rosetta", 23);
+    if (scenario == "launch-args-foreign") base::proc_cmdline.append("other", 6);
+    else base::proc_cmdline.append("ardia", 6);
     for (int i = 4; i < argc; ++i) {
       base::proc_cmdline.append(argv[i]);
       base::proc_cmdline.push_back('\0');
@@ -364,6 +366,12 @@ int main(int argc, char** argv) {
     if (const char* passed = std::getenv("FIXTURE_LAUNCH_ARG")) {
       assert(std::ranges::find(ardiacore::hand_off_argv, std::string(passed)) != ardiacore::hand_off_argv.end());
     }
+  } else if (scenario.starts_with("launch-args")) {
+    std::string joined;
+    for (const std::string& argument : ardiacore::LinuxLaunchArgs()) joined += argument + "|";
+    const char* expected = std::getenv("FIXTURE_LAUNCH_ARGS");
+    assert(expected != nullptr);
+    assert(joined == expected);
   } else if (scenario == "app-library-inactive") {
     assert(!ardiacore::LinuxAppLibraryMode());
   } else {
@@ -564,6 +572,14 @@ class LaunchSwitchTests(unittest.TestCase):
                 'FIXTURE_EXPECTED_DATA_DIR': 'cache/ardia-gpui',
             },
         )
+
+    def test_the_app_reads_the_launch_arguments_as_typed_before_chromium_retitles_the_process(self):
+        typed = ('--ozone-platform=x11', '--user-data-dir=/home/lee/.config/ardia', '--enable-logging', 'https://example.com/a b')
+        expected = 'ardia|' + ''.join(argument + '|' for argument in typed)
+        self.run_case('launch-args', *typed, environment={'FIXTURE_LAUNCH_ARGS': expected})
+        self.run_case('launch-args-emulated', *typed, environment={'FIXTURE_LAUNCH_ARGS': expected})
+        self.run_case('launch-args', environment={'FIXTURE_LAUNCH_ARGS': 'ardia|'})
+        self.run_case('launch-args-foreign', *typed, environment={'FIXTURE_LAUNCH_ARGS': ''})
 
     def test_app_library_mode_requires_a_regular_file_or_symlink_to_one(self):
         dir_bundle = self.root / 'app-library-dir-entry'
