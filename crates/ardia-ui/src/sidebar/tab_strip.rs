@@ -1138,8 +1138,8 @@ fn tab_chip_tucked(c: &Chrome, tab: &Tab, width: f32, tuck: Option<TabId>) -> An
                             .into_any_element(),
                         )
                         .absolute()
-                        .right(px(-AUDIO_BADGE / 2.0 + 2.0))
-                        .bottom(px(-AUDIO_BADGE / 2.0 + 2.0)),
+                        .right(px(-AUDIO_BADGE_OVERHANG))
+                        .bottom(px(-AUDIO_BADGE_OVERHANG)),
                     )
                 },
             ),

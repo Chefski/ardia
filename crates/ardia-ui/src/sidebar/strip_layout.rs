@@ -27,6 +27,7 @@ pub const CHIP_PAD_LEFT: f32 = 9.5;
 pub const CHIP_PAD_RIGHT: f32 = 6.0;
 pub const FAVICON: f32 = 16.0;
 pub const AUDIO_BADGE: f32 = 12.0;
+pub const AUDIO_BADGE_OVERHANG: f32 = AUDIO_BADGE / 2.0;
 pub const CHIP_LABEL_GAP: f32 = 5.0;
 pub const CHIP_HAIRLINE: f32 = 0.5;
 pub const GROUP_CHIP_PAD_LEFT: f32 = 8.5;

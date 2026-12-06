@@ -340,13 +340,19 @@ class ACContextMenu : public RenderViewContextMenuMacCocoa {
     if (![delegate respondsToSelector:@selector(tab:linkToCopy:)]) {
       return;
     }
-    NSString* host_link =
-        [delegate tab:tab linkToCopy:base::SysUTF8ToNSString(params_.link_url.spec())];
-    const GURL link(base::SysNSStringToUTF8(host_link ?: @""));
-    if (link.is_valid() && link.SchemeIsHTTPOrHTTPS() &&
-        params_.link_url.SchemeIsHTTPOrHTTPS()) {
-      params_.link_url = link;
+    const GURL& copied = params_.unfiltered_link_url.is_valid() ? params_.unfiltered_link_url
+                                                                 : params_.link_url;
+    if (!copied.SchemeIsHTTPOrHTTPS()) {
+      return;
     }
+    NSString* host_link = [delegate tab:tab
+                             linkToCopy:base::SysUTF8ToNSString(copied.spec())];
+    const GURL link(base::SysNSStringToUTF8(host_link ?: @""));
+    if (!link.is_valid() || !link.SchemeIsHTTPOrHTTPS()) {
+      return;
+    }
+    params_.unfiltered_link_url = link;
+    params_.link_url = link;
   }
 
   bool ShowThroughHost() {

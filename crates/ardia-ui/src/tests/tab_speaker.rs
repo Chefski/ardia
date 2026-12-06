@@ -183,6 +183,53 @@ fn a_narrow_strip_chips_speaker_badge_mutes_without_selecting(cx: &mut TestAppCo
         &playing,
         &shown,
     );
+    let chip = browser
+        .bounds(cx, selector("strip-tab", &playing))
+        .expect("the narrow chip");
+    let badge = browser
+        .bounds(cx, selector("strip-badge-mute", &playing))
+        .expect("the speaker badge");
+    assert!(
+        !badge.contains(&chip.center()),
+        "the badge {badge:?} covers the chip's centre {:?}",
+        chip.center()
+    );
+    browser.click(cx, selector("strip-tab", &playing));
+    assert_eq!(browser.active(), playing, "the chip's centre selects it");
+    assert!(
+        !muted(&browser, &playing),
+        "the chip's centre does not mute"
+    );
+}
+
+#[gpui::test]
+fn a_split_view_panes_speaker_mutes_and_unmutes_without_switching_panes(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let playing = browser.new_tab(cx, "https://example.org/");
+    let shown = browser.new_tab(cx, "https://example.net/");
+    browser.act(
+        cx,
+        Action::SplitTabs {
+            tabs: vec![playing.clone(), shown.clone()],
+            orientation: ardia_state::model::Orientation::Horizontal,
+        },
+    );
+    browser.act(cx, Action::ActivateTab { tab: shown.clone() });
+    browser.settle_rows(cx);
+    audible(&browser, cx, &playing);
+    assert!(
+        browser
+            .bounds(cx, selector("split-pane", &playing))
+            .is_some(),
+        "the tabs share a Split View row"
+    );
+    press_twice_and_check(
+        &browser,
+        cx,
+        selector("pane-mute", &playing),
+        &playing,
+        &shown,
+    );
 }
 
 #[gpui::test]

@@ -1203,6 +1203,7 @@ pub const PANE_CLOSE_INSET: f32 = 2.0;
 pub const PANE_LEADING: f32 = 6.0;
 pub const PANE_TITLE_GAP: f32 = 4.0;
 pub const PANE_LABEL_GAP: f32 = 6.0;
+pub const PANE_SPEAKER_PAD: f32 = 2.0;
 pub const PANE_ICON: f32 = 14.0;
 pub fn pane_title_size() -> f32 {
     crate::primitives::tokens::type_size::small()
@@ -1357,6 +1358,28 @@ fn attach_pane_drag(
     })
 }
 
+fn pane_speaker(c: &Chrome, tab: &Tab, side: f32, ink: gpui::Hsla) -> Option<AnyElement> {
+    let glyph = speaker_glyph(c, tab)?;
+    Some(
+        speaker_badge(
+            c,
+            tab,
+            SpeakerBadge {
+                id: "pane-mute",
+                size: (side + PANE_SPEAKER_PAD, side),
+                radius: row_look::close_radius(),
+                backing: None,
+            },
+            icon(glyph, c.points(11.), ink).into_any_element(),
+        )
+        .relative()
+        .flex_none()
+        .mr(px(PANE_LABEL_GAP))
+        .active(|s| s.scale(crate::primitives::tokens::press_scale::ICON))
+        .into_any_element(),
+    )
+}
+
 fn split_pane(
     c: &Chrome,
     tab: &Tab,
@@ -1459,6 +1482,9 @@ fn split_pane(
                     })
                     .child(render_favicon(&c.favicon(tab), icon_size, c.p)),
             )
+        })
+        .when(!icon_gives_way, |this| {
+            this.children(pane_speaker(c, tab, icon_size, ink))
         })
         .child(title)
         .when(closes, |this| this.child(split_pane_close(c, tab, shape)));
