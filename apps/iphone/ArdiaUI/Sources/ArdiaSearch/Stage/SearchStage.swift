@@ -82,8 +82,9 @@ struct SearchStage: View {
               .modifier(MorphFrame(from: SearchGeometry.leadFrame(anchor: anchorFrame, field: field), to: field, progress: morph))
           }
           .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
-          .offset(y: departing ? -SearchGeometry.departLift : SearchDismiss.offset(for: drag))
+          .offset(y: departing && !reduceMotion ? -SearchGeometry.departLift : SearchDismiss.offset(for: drag))
           .opacity(departing ? 0 : 1)
+          .allowsHitTesting(!departing && phase != .closing)
           .incognitoGlassScheme(incognito)
         }
       }
@@ -241,7 +242,7 @@ struct SearchStage: View {
       Capsule()
         .fill(Material.searchBackdrop(clarity: searchClarity))
         .opacity(fieldBacking && !backdropShown ? 1 : 0)
-        .animation(.easeOut(duration: BackdropTiming.duration), value: backdropShown)
+        .animation(BackdropTiming.curve(reduceMotion: reduceMotion).animation, value: backdropShown)
     }
     .simultaneousGesture(dismissDrag(height: height))
   }
@@ -316,8 +317,9 @@ struct SearchStage: View {
         if SearchDismiss.shouldDismiss(translation: height, velocity: value.velocity.height, height: containerHeight) {
           close(fromDrag: true, velocity: value.velocity.height)
         } else {
-          withAnimation(Motion.handoff.animation(reduceMotion: reduceMotion)) { drag = 0 }
-          unpin(animation: Motion.handoff.animation(reduceMotion: reduceMotion))
+          let animation = Motion.snap.animation(reduceMotion: reduceMotion)
+          withAnimation(animation) { drag = 0 }
+          unpin(animation: animation)
           wantsFocus = true
         }
       }
@@ -341,18 +343,18 @@ struct SearchStage: View {
       }
       return
     }
-    withAnimation(Motion.layout.animation) {
+    withAnimation(Motion.snap.animation) {
       phase = .open
       morph = 1
       tintShown = false
     }
-    withAnimation(SearchMorph.glyphOut) { glyphShown = false }
-    withAnimation(Motion.fade) { contentShown = true }
+    withAnimation(SearchMorph.fadeOut) { glyphShown = false }
+    withAnimation(SearchMorph.fadeIn) { contentShown = true }
     withAnimation(Motion.fade.delay(SearchMorph.companionDelay)) { companionShown = true }
   }
 
   private func close(fromDrag: Bool, velocity: CGFloat = 0) {
-    guard phase != .closing, !departing else { return }
+    guard phase != .closing, !departing, model.shell.search == session else { return }
     query.cancel()
     wantsFocus = false
     backdropShown = false
@@ -361,6 +363,7 @@ struct SearchStage: View {
     if fromDrag { model.haptics.play(.commit) }
     if reduceMotion {
       withAnimation(Motion.fade) {
+        phase = .closing
         contentShown = false
         companionShown = false
         drag = 0
@@ -369,12 +372,12 @@ struct SearchStage: View {
       }
       return
     }
-    withAnimation(SearchMorph.contentOut) {
+    withAnimation(SearchMorph.fadeOut) {
       contentShown = false
       companionShown = false
     }
-    withAnimation(SearchMorph.glyphIn) { glyphShown = true }
-    let fold = fromDrag ? Motion.handoff.animation(velocity: velocity, over: max(SearchDismiss.foldDistance - drag, 1)) : Motion.layout.animation
+    withAnimation(SearchMorph.fadeIn) { glyphShown = true }
+    let fold = fromDrag ? Motion.snap.animation(velocity: velocity, over: max(SearchDismiss.foldDistance - drag, 1)) : Motion.snap.animation
     unpin(animation: fold)
     withAnimation(fold) {
       phase = .closing
@@ -393,6 +396,7 @@ struct SearchStage: View {
   }
 
   private func handBack() {
+    guard model.isSearchClosing, model.shell.search == session else { return }
     var transaction = Transaction()
     transaction.disablesAnimations = true
     withTransaction(transaction) { model.send(.closeSearch) }
@@ -431,15 +435,15 @@ struct SearchStage: View {
     }
   }
 
-  private func depart(then action: @escaping () -> Void) {
-    guard !departing else { return }
+  private func depart(then action: () -> Void) {
+    guard phase != .closing, !departing, model.shell.search == session else { return }
+    action()
+    guard model.shell.search == nil else { return }
     query.cancel()
     wantsFocus = false
     backdropShown = false
     withAnimation(reduceMotion ? Motion.fade : Motion.depart.animation) {
       departing = true
-    } completion: {
-      action()
     }
   }
 
