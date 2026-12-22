@@ -18,7 +18,7 @@ use run::{Run, scopes_run};
 
 pub use mutations::{BookmarkInput, Mutation, ProfileKey, RemovalsDone, SendInput};
 
-const APP: &str = "app";
+pub(crate) const APP: &str = "app";
 const GHOST_MS: f64 = 30.0 * 86_400_000.0;
 const SEND_KEY_KEPT_MS: f64 = 8.0 * 86_400_000.0;
 

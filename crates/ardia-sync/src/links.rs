@@ -235,11 +235,13 @@ pub fn ready_to_pair(doc: &SyncDoc, app: &ScopeState, now: i64) -> bool {
     if !doc.joining || pairing_overdue(doc, now) {
         return true;
     }
-    let synced = app
-        .visible(PROFILE)
-        .values()
-        .any(|v| profile_record(Some(v)).is_some());
-    synced && !holds_back(app, now, PAIRING_WAIT_MS)
+    has_profiles(app) && !holds_back(app, now, PAIRING_WAIT_MS)
+}
+
+pub(crate) fn has_profiles(app: &ScopeState) -> bool {
+    app.records
+        .iter()
+        .any(|(key, record)| key.starts_with(PROFILE) && profile_record(Some(&record.v)).is_some())
 }
 
 fn new_sync_id() -> String {

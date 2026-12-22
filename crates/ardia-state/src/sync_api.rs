@@ -434,8 +434,16 @@ impl SyncEngineView {
         last_synced_at: Option<Millis>,
         pending: u64,
         ago: impl Fn(Millis) -> String,
+        joining: bool,
     ) -> String {
         if self.skipped_oversized.is_empty() {
+            if joining
+                && self.pending == 0
+                && self.devices.iter().any(|d| !d.current)
+                && matches!(self.state, SyncState::Updating | SyncState::Updated)
+            {
+                return "Waiting for the profile list".to_owned();
+            }
             return status_line(self.state, last_synced_at, pending, ago, self.first_sync);
         }
         let items: Vec<_> = self
@@ -533,6 +541,36 @@ pub fn joined_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_known_peer_without_a_profile_list_has_a_distinct_first_sync_status() {
+        let mut view = SyncEngineView {
+            state: SyncState::Updated,
+            first_sync: true,
+            devices: vec![SyncedDevice {
+                current: true,
+                ..SyncedDevice::default()
+            }],
+            ..SyncEngineView::default()
+        };
+        let line = |view: &SyncEngineView, joining| {
+            view.status_line(None, view.pending, |_| String::new(), joining)
+        };
+        assert_eq!(line(&view, true), "First sync in progress");
+        view.devices.push(SyncedDevice::default());
+        assert_eq!(line(&view, true), "Waiting for the profile list");
+        assert_eq!(line(&view, false), "First sync in progress");
+        view.pending = 1;
+        assert_eq!(
+            line(&view, true),
+            "First sync in progress · waiting for 1 file to download"
+        );
+        view.pending = 0;
+        view.state = SyncState::Offline;
+        assert_eq!(line(&view, true), "Sync folder unavailable");
+        view.state = SyncState::Stalled;
+        assert_eq!(line(&view, true), "Not syncing");
+    }
 
     #[test]
     fn copy_matches_the_old_sync_sheets() {

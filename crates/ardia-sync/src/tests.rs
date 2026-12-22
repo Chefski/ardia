@@ -859,6 +859,60 @@ impl Ubiquity for HeldFiles {
     fn start_download(&self, _path: &Path) {}
 }
 
+pub(super) fn deliver_files(from: &Path, to: &Path, except: &[PathBuf]) {
+    fs::create_dir_all(to).unwrap();
+    for file in fs::read_dir(from).unwrap() {
+        let file = file.unwrap();
+        let dest = to.join(file.file_name());
+        if !dest.exists() && !except.contains(&file.path()) {
+            fs::copy(file.path(), dest).unwrap();
+        }
+    }
+}
+
+#[test]
+fn joining_a_folder_waits_for_the_app_directory_before_writing() {
+    let (source, mirror) = (tmp(), tmp());
+    let (a, b) = (mac("Mac"), mac("Windows"));
+    a.engine.set_policy(SyncPlatformPolicy::mac());
+    b.engine.set_policy(SyncPlatformPolicy::windows());
+    super::rebase_tests::create_profile(&a.store, "Work");
+    a.engine.turn_on(&pstr(source.path())).unwrap();
+    a.cycles(1);
+    let keys = a.engine.keys().keys().unwrap();
+    let chain = mirror.path().join(keys.chain_tag());
+    let app = chain.join(keys.scope_tag(super::APP_SCOPE));
+    let personal = a.engine.doc.lock().profiles["default"].sync_id.clone();
+    let tag = keys.scope_tag(&super::profile_scope(&personal));
+    fs::create_dir_all(chain.join(&tag)).unwrap();
+    let path = pstr(mirror.path());
+    b.engine.enter_phrase(&path, &a.words()).unwrap();
+    b.cycles(3);
+    assert!(b.engine.published().view.first_sync);
+    assert!(b.engine.doc.lock().profiles.is_empty());
+    assert!(
+        !app.exists(),
+        "a local app folder can conflict with the incoming one"
+    );
+    let from = source.path().join(keys.chain_tag());
+    deliver_files(&from.join(keys.scope_tag(super::APP_SCOPE)), &app, &[]);
+    b.cycles(3);
+    assert!(b.engine.published().joining && b.engine.doc.lock().profiles.is_empty());
+    let waiting_files = folder_files(&app).len();
+    b.cycles(3);
+    assert_eq!(folder_files(&app).len(), waiting_files);
+    a.cycles(2);
+    deliver_files(&from.join(keys.scope_tag(super::APP_SCOPE)), &app, &[]);
+    deliver_files(&from.join(&tag), &chain.join(&tag), &[]);
+    b.cycles(3);
+    let ready = b.engine.published();
+    assert!(!ready.joining && !ready.view.first_sync);
+    assert_eq!(ready.view.devices.len(), 2);
+    assert_eq!(b.engine.doc.lock().profiles["default"].sync_id, personal);
+    assert_eq!(ready.view.remote_profiles.len(), 1);
+    assert_eq!(ready.view.remote_profiles[0].name, "Work");
+}
+
 #[test]
 fn a_joining_mac_waits_for_files_still_downloading() {
     let _started = ardia_telemetry::test_client::start(true);

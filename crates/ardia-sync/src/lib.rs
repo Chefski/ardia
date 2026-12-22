@@ -1835,6 +1835,18 @@ impl SyncEngine {
                 now: &now,
                 options,
             })
+            .and_then(|mut cycle| {
+                if scope == APP_SCOPE && !hold() && !doc.lock().joining {
+                    cycle.snapshot_bytes += adapters::app::answer_profile_request(
+                        &mut state,
+                        vault,
+                        device,
+                        now(),
+                        cycle.compacted,
+                    )?;
+                }
+                Ok(cycle)
+            })
         };
         if let Ok(cycle) = &result {
             note_cycle_work(cycle.snapshot_bytes, cycle.reapplied);

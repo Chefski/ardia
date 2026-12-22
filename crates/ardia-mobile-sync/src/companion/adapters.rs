@@ -5,6 +5,7 @@ use super::state::{Ack, BookmarkOp, PendingLogin, PendingSend, Stamps};
 use crate::js;
 use ardia_sync_merge::scope::ApplyRecords;
 use ardia_sync_merge::{Adapter, ExtractContext, Extraction, IndexMap, IndexSet, Millis};
+use ardia_sync_protocol::NEEDS_PROFILES;
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -155,10 +156,19 @@ impl Adapter for DeviceAdapter {
     fn extract(&mut self, cx: &ExtractContext) -> Option<Extraction> {
         let mut values = IndexMap::new();
         if !self.retiring {
-            values.insert(
-                self.key.clone(),
-                json!({ "n": self.name, "k": "phone", "f": ["send"], "s": day_of(cx.now) }),
-            );
+            let app = cx.state();
+            let device = self.key.strip_prefix(self.prefix())?;
+            let mut record =
+                json!({ "n": self.name, "k": "phone", "f": ["send"], "s": day_of(cx.now) });
+            if app.seen.keys().any(|id| id != device)
+                && super::view::profile_records(app).next().is_none()
+                && ardia_sync_merge::pull_settled(app)
+            {
+                record
+                    .as_object_mut()?
+                    .insert(NEEDS_PROFILES.to_owned(), Value::Bool(true));
+            }
+            values.insert(self.key.clone(), record);
         }
         let key = self.key.clone();
         let old = Arc::clone(&self.old);

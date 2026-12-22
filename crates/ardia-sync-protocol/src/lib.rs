@@ -10,3 +10,5 @@
 pub mod history;
 pub mod logins;
 pub mod tabs;
+
+pub const NEEDS_PROFILES: &str = "needsProfiles";

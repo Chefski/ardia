@@ -1,4 +1,5 @@
 use super::{FreshMarker, IdSource, NowSource, SyncJournal};
+use crate::companion::cycle::APP;
 use crate::error::SyncError;
 use crate::folder::FolderError;
 use crate::host::{ChainStatus, Host};
@@ -53,6 +54,7 @@ pub(super) struct EngineHost<'a> {
     pub(super) device: &'a str,
     pub(super) journal: &'a RefCell<SyncJournal>,
     pub(super) chain_seen: &'a Cell<bool>,
+    pub(super) require_app: bool,
     pub(super) timed_out: Cell<bool>,
     pub(super) file_ids: &'a IdSource,
     pub(super) now: &'a NowSource,
@@ -75,6 +77,13 @@ impl Host for EngineHost<'_> {
         };
         if entries.iter().any(|e| e.name == self.keys.chain_tag()) {
             self.chain_seen.set(true);
+            if self.require_app {
+                let tag = self.keys.scope_tag(APP);
+                let scopes = self.vault.folder.list(self.keys.chain_tag());
+                if !scopes.is_ok_and(|items| items.iter().any(|e| e.directory && e.name == tag)) {
+                    return ChainStatus::Unavailable;
+                }
+            }
             return ChainStatus::Ok;
         }
         if self.chain_seen.get() || entries.iter().any(|e| e.name != ".DS_Store") {

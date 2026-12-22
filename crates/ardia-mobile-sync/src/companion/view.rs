@@ -152,13 +152,15 @@ fn rest<'a>(key: &'a str, prefix: &str) -> &'a str {
     key.get(prefix.len()..).unwrap_or_default()
 }
 
+pub(super) fn profile_records(app: &ScopeState) -> impl Iterator<Item = (&String, &Value)> {
+    visible(app, "prof:").filter(|(_, v)| v.is_object() || v.is_array())
+}
+
 pub fn live_profiles(app: Option<&ScopeState>) -> IndexMap<String, Value> {
     let mut out = IndexMap::new();
     let Some(app) = app else { return out };
-    for (k, v) in visible(app, "prof:") {
-        if v.is_object() || v.is_array() {
-            out.insert(rest(k, "prof:").to_owned(), v.clone());
-        }
+    for (k, v) in profile_records(app) {
+        out.insert(rest(k, "prof:").to_owned(), v.clone());
     }
     out
 }

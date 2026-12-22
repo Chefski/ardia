@@ -895,10 +895,10 @@ fn partial_failure_settles_succeeding_keys_and_keeps_retrying_keys_o1() {
         .unwrap();
 }
 
-struct FailVaultWritesGuard;
+pub(super) struct FailVaultWritesGuard;
 
 impl FailVaultWritesGuard {
-    fn enable() -> FailVaultWritesGuard {
+    pub(super) fn enable() -> FailVaultWritesGuard {
         super::vault::FAIL_WRITES.with(|flag| flag.set(true));
         FailVaultWritesGuard
     }

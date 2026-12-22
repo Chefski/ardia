@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ardia_mobile_sync::companion::View;
@@ -11,10 +11,14 @@ use ardia_state::history::{History, HistoryEntry};
 use ardia_state::windows::WindowKind;
 use ardia_state::{ProfileId, TabId};
 
-use super::growth_invariants::{Node, bookmark_tree, enable_all_types, install_fake, node};
+use super::growth_invariants::{
+    FailVaultWritesGuard, Node, bookmark_tree, enable_all_types, install_fake, node,
+};
+use super::tests::deliver_files;
 
 const PHONE: &str = "iphoneaaaaaaaaaaaaaaaaaaaa";
 const OTHER_PHONE: &str = "iphonebbbbbbbbbbbbbbbbbbbb";
+const PAIRING_PHONE: &str = "iphonecccccccccccccccccccc";
 const MAC_TAB: &str = "https://mac-tab.example/";
 const MAC_SENT: &str = "https://mac-sent.example/";
 const MAC_HISTORY: &str = "https://mac-history.example/";
@@ -151,6 +155,130 @@ fn paired_mac() -> (tempfile::TempDir, Node) {
 
 fn sync_id_of(mac: &Node) -> String {
     mac.engine.doc.lock().profiles["default"].sync_id.clone()
+}
+
+fn not_delivered(from: &Path, to: &Path) -> Vec<PathBuf> {
+    let files: Vec<_> = std::fs::read_dir(from)
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .filter(|file| !to.join(file.file_name().unwrap()).exists())
+        .collect();
+    assert!(!files.is_empty());
+    files
+}
+
+#[test]
+fn a_phone_also_waits_for_the_app_directory_to_arrive() {
+    let source = tempfile::tempdir().unwrap();
+    let mac = node("Mac");
+    mac.engine
+        .turn_on(&source.path().to_string_lossy())
+        .unwrap();
+    mac_cycles(&mac, 1);
+    let mirror = tempfile::tempdir().unwrap();
+    let keys = mac.engine.keys().keys().unwrap();
+    let chain = mirror.path().join(keys.chain_tag());
+    let app = chain.join(keys.scope_tag(super::APP_SCOPE));
+    std::fs::create_dir_all(&chain).unwrap();
+    let mut phone = Phone::pair(&mac, mirror.path(), "iphonedddddddddddddddddddd");
+    for _ in 0..2 {
+        let outcome = phone.engine.cycle(&phone_browsing(), false, None).unwrap();
+        assert_eq!(outcome.status, ChainStatus::Unavailable);
+        assert_eq!(outcome.published, 0);
+        assert!(!app.exists());
+    }
+    let from = source
+        .path()
+        .join(keys.chain_tag())
+        .join(keys.scope_tag(super::APP_SCOPE));
+    deliver_files(&from, &app, &[]);
+    mac_cycles(&mac, 2);
+    let missing = not_delivered(&from, &app);
+    let partial = phone.view();
+    assert_eq!(partial.devices.len(), 2);
+    assert!(partial.profiles.is_empty());
+    deliver_files(&app, &from, &[]);
+    mac_cycles(&mac, 2);
+    deliver_files(&from, &app, &missing);
+    assert_eq!(phone.view().profiles[0].sync_id, sync_id_of(&mac));
+}
+
+#[test]
+fn a_desktop_that_only_sees_the_mac_can_recover_the_missing_profiles() {
+    let (source, mirror) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mac, pc) = (node("Mac"), node("Windows"));
+    mac.engine.set_policy(super::SyncPlatformPolicy::mac());
+    pc.engine.set_policy(super::SyncPlatformPolicy::windows());
+    super::rebase_tests::create_profile(&mac.store, "Work");
+    mac.engine
+        .turn_on(&source.path().to_string_lossy())
+        .unwrap();
+    mac_cycles(&mac, 1);
+    let keys = mac.engine.keys().keys().unwrap();
+    let app = Path::new(keys.chain_tag()).join(keys.scope_tag(super::APP_SCOPE));
+    let from = source.path().join(&app);
+    let to = mirror.path().join(&app);
+    deliver_files(&from, &to, &[]);
+    mac_cycles(&mac, 2);
+    let mut phone = Phone::pair(&mac, source.path(), PAIRING_PHONE);
+    phone.cycle();
+    mac_cycles(&mac, 2);
+    let missing = not_delivered(&from, &to);
+    let personal = sync_id_of(&mac);
+    let data = Path::new(keys.chain_tag()).join(keys.scope_tag(&super::profile_scope(&personal)));
+    deliver_files(&source.path().join(&data), &mirror.path().join(data), &[]);
+    let words = mac.engine.recovery_words().unwrap().join(" ");
+    pc.engine
+        .enter_phrase(&mirror.path().to_string_lossy(), &words)
+        .unwrap();
+    mac_cycles(&pc, 3);
+    let waiting = pc.engine.published();
+    assert!(waiting.joining && waiting.view.first_sync);
+    assert_eq!(waiting.view.devices.len(), 2);
+    assert_eq!(waiting.status.pending, 0);
+    assert!(waiting.profiles.is_empty() && waiting.view.remote_profiles.is_empty());
+    assert_eq!(
+        waiting
+            .view
+            .status_line(None, 0, |_| String::new(), waiting.joining),
+        "Waiting for the profile list"
+    );
+    deliver_files(&to, &from, &[]);
+    let count = || std::fs::read_dir(&from).unwrap().count();
+    let before = count();
+    {
+        let _refused = FailVaultWritesGuard::enable();
+        mac_cycles(&mac, 1);
+        assert_eq!(
+            mac.engine.published().status.state,
+            ardia_state::sync_api::SyncState::Stalled
+        );
+        assert_eq!(count(), before);
+    }
+    mac_cycles(&mac, 4);
+    assert_eq!(count(), before + 1, "offer the profile list exactly once");
+    deliver_files(&from, &to, &missing);
+    mac_cycles(&pc, 3);
+    let ready = pc.engine.published();
+    assert!(!ready.joining && !ready.view.first_sync);
+    assert_eq!(
+        ready
+            .view
+            .status_line(None, 0, |_| String::new(), ready.joining),
+        "Updated just now"
+    );
+    assert_eq!(sync_id_of(&pc), personal);
+    assert_eq!(ready.view.devices.len(), 3);
+    assert!(ready.view.devices.iter().any(|d| d.id == PAIRING_PHONE));
+    assert_eq!(ready.view.remote_profiles.len(), 1);
+    assert_eq!(ready.view.remote_profiles[0].name, "Work");
+    deliver_files(&from, &to, &[]);
+    mac_cycles(&pc, 2);
+    assert_eq!(sync_id_of(&pc), personal);
+    assert_eq!(
+        pc.engine.published().view.remote_profiles,
+        ready.view.remote_profiles
+    );
 }
 
 #[test]

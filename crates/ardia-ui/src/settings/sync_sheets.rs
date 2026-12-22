@@ -2159,7 +2159,7 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
             &p,
             Some(sync_icon(!locked, &p)),
             Some("Sync".into()),
-            Some(engine.status_line(status.last_synced_at, engine.pending, since)),
+            Some(engine.status_line(status.last_synced_at, engine.pending, since, status.joining)),
             vec![
                 first,
                 menu_button(
@@ -2217,7 +2217,7 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
             device.name.clone()
         };
         let detail = if device.current {
-            engine.status_line(status.last_synced_at, 0, since)
+            engine.status_line(status.last_synced_at, 0, since, status.joining)
         } else {
             device_detail(device, since)
         };

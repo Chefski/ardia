@@ -1,5 +1,6 @@
+mod device;
+
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use ardia_state::ProfileId;
 use ardia_state::actions::{Action, ProfilePatch};
@@ -11,10 +12,10 @@ use ardia_state::sync_engine::{IndexMap, IndexSet};
 use ardia_theme::ProfileColor;
 use serde_json::{Map, Value, json};
 
-use super::{
-    CycleContext, DEVICE, PROFILE, PROFILE_OPEN_TABS, PROFILE_THEME, PROFILE_TOP_APPS,
-    RECEIVES_TABS, SHARE,
-};
+pub use device::DeviceAdapter;
+pub(crate) use device::answer_profile_request;
+
+use super::{CycleContext, PROFILE, PROFILE_OPEN_TABS, PROFILE_THEME, PROFILE_TOP_APPS, SHARE};
 use crate::links::{
     ThemeChoice, angles_of, legacy_theme_of, look_patch, profile_record, theme_angle_key,
     theme_from_record, without_angles,
@@ -102,96 +103,6 @@ fn with_shared_owners(
         }
     }
     out
-}
-
-pub struct DeviceAdapter {
-    key: String,
-    retired: bool,
-    record: Value,
-    removed: Arc<HashSet<String>>,
-}
-
-impl DeviceAdapter {
-    pub fn new(cx: &CycleContext, retired: bool) -> Self {
-        let order: Vec<Value> = {
-            let state = cx.view.state();
-            let doc = cx.doc.lock();
-            state
-                .profile_order
-                .iter()
-                .filter_map(|id| {
-                    doc.profiles
-                        .get(id.as_str())
-                        .filter(|l| l.enabled)
-                        .map(|l| Value::String(l.sync_id.clone()))
-                })
-                .collect()
-        };
-        let mut record = Map::new();
-        record.insert("n".into(), Value::String(cx.device_name.clone()));
-        record.insert("k".into(), Value::String("mac".into()));
-        record.insert("f".into(), json!([RECEIVES_TABS]));
-        if let Some(v) = &cx.details.version {
-            record.insert("v".into(), Value::String(v.clone()));
-        }
-        if let Some(os) = &cx.details.os {
-            record.insert("os".into(), Value::String(os.clone()));
-        }
-        if !order.is_empty() {
-            record.insert("o".into(), Value::Array(order));
-        }
-        DeviceAdapter {
-            key: format!("{DEVICE}{}", cx.device_id),
-            retired,
-            record: Value::Object(record),
-            removed: if retired {
-                Arc::new(HashSet::new())
-            } else {
-                cx.removed_device_keys.clone()
-            },
-        }
-    }
-}
-
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for &byte in bytes {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash
-}
-
-impl Adapter for DeviceAdapter {
-    fn prefix(&self) -> &str {
-        DEVICE
-    }
-
-    fn extracts_only_from(&self) -> Option<u64> {
-        if self.retired || !self.removed.is_empty() {
-            return None;
-        }
-        Some(fnv1a_64(canonical(&self.record).as_bytes()))
-    }
-
-    fn extract(&mut self, _cx: &ExtractContext) -> Option<Extraction> {
-        let mut values = IndexMap::new();
-        if !self.retired {
-            values.insert(self.key.clone(), self.record.clone());
-        }
-        let mine = self.key.clone();
-        let gone = self.removed.clone();
-        Some(Extraction::of(values).ignoring(move |key| key != mine && !gone.contains(key)))
-    }
-
-    fn apply(
-        &mut self,
-        _visible: &IndexMap<String, Value>,
-        _changed: &IndexSet<String>,
-        _records: &ApplyRecords,
-    ) -> bool {
-        true
-    }
 }
 
 pub struct SharedDataAdapter {
